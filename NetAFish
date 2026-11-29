@@ -172,26 +172,59 @@ task.spawn(function()
         hookRemoteAction("BloodmawEvent", function(a) return a == "loot"   end) -- BloodmawEndUI
         hookRemoteAction("PirateEvent",   function(a) return a == "end"    end) -- PirateEndUI
         hookRemoteAction("HarvestPing",   function(a) return type(a) == "table" and a.kind == "bossGot" end) -- GobblerRewardUI
+        hookRemoteAction("BossEvent", function(a)
+            if a == "loot" or a == "board" then
+                local bossEvent = remotes:FindFirstChild("BossEvent")
+                if bossEvent then
+                    pcall(function() bossEvent:FireServer("closed") end)
+                end
+                return true
+            end
+            return false
+        end) -- KrakenLootUI
     end
 
-    -- Fallback: close any popup already on screen
-    if typeof(firesignal) == "function" then
-        local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
-        if playerGui then
-            local openButtons = {
-                CrateOpenUI     = "Button",
-                MegEndUI        = "MegClaim",
-                BloopEndUI      = "BloopClaim",
-                BloodmawEndUI   = "BloodmawClaim",
-                PirateEndUI     = "PirateEndOK",
-                GobblerRewardUI = "GobblerClaim",
-            }
-            for uiName, btnName in pairs(openButtons) do
-                local ui = playerGui:FindFirstChild(uiName)
-                local btn = ui and ui:FindFirstChild(btnName, true)
-                if btn then
-                    pcall(firesignal, btn.MouseButton1Click)
+    -- Auto-click RebirthUnlocksUI ("AWESOME!") & fallback for any already-open popup
+    local playerGui = LocalPlayer:WaitForChild("PlayerGui", 10)
+    if playerGui and typeof(firesignal) == "function" then
+        local function dismissRebirthUnlocks(ui)
+            task.spawn(function()
+                local deadline = os.clock() + 5
+                while ui.Parent and os.clock() < deadline do
+                    local btn = ui:FindFirstChild("UnlocksOk", true)
+                    if btn then
+                        pcall(firesignal, btn.MouseButton1Click)
+                        return
+                    end
+                    task.wait(0.05)
                 end
+            end)
+        end
+
+        playerGui.ChildAdded:Connect(function(child)
+            if child.Name == "RebirthUnlocksUI" then
+                dismissRebirthUnlocks(child)
+            end
+        end)
+
+        local existingRebirth = playerGui:FindFirstChild("RebirthUnlocksUI")
+        if existingRebirth then
+            dismissRebirthUnlocks(existingRebirth)
+        end
+
+        local openButtons = {
+            CrateOpenUI     = "Button",
+            MegEndUI        = "MegClaim",
+            BloopEndUI      = "BloopClaim",
+            BloodmawEndUI   = "BloodmawClaim",
+            PirateEndUI     = "PirateEndOK",
+            GobblerRewardUI = "GobblerClaim",
+        }
+        for uiName, btnName in pairs(openButtons) do
+            local ui = playerGui:FindFirstChild(uiName)
+            local btn = ui and ui:FindFirstChild(btnName, true)
+            if btn then
+                pcall(firesignal, btn.MouseButton1Click)
             end
         end
     end
