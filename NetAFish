@@ -798,7 +798,7 @@ local function checkAndClaimContracts()
                 if type(c) == "table" and c.k ~= "wait" and not c.done and ((c.p or 0) < (c.goal or 1e999)) then
                     if not contractTimers[slotIndex] then
                         contractTimers[slotIndex] = os.clock()
-                    elseif os.clock() - contractTimers[slotIndex] >= 600 then
+                    elseif os.clock() - contractTimers[slotIndex] >= 60 then
                         pcall(function()
                             ContractsRemote:InvokeServer("reroll", slotIndex)
                         end)
@@ -826,7 +826,7 @@ local function checkAndClaimContracts()
                     if type(c) == "table" and c.k ~= "wait" and not c.done then
                         if not contractTimers[slotIndex] then
                             contractTimers[slotIndex] = os.clock()
-                        elseif os.clock() - contractTimers[slotIndex] >= 600 then
+                        elseif os.clock() - contractTimers[slotIndex] >= 60 then
                             pcall(function()
                                 ContractsRemote:InvokeServer("reroll", slotIndex)
                             end)
@@ -1991,16 +1991,15 @@ local function stepMiniGame()
                             pcall(function()
                                 if typeof(firesignal) == "function" then
                                     firesignal(targetBtn.MouseButton1Click)
-                                    firesignal(targetBtn.MouseButton1Down)
-                                    firesignal(targetBtn.Activated)
-                                end
-                                local vim = game:GetService("VirtualInputManager")
-                                local kc = jumpKeyCodes[lureIdx]
-                                if vim and kc then
-                                    vim:SendKeyEvent(true, kc, false, game)
-                                    task.delay(0.02, function()
-                                        pcall(function() vim:SendKeyEvent(false, kc, false, game) end)
-                                    end)
+                                else
+                                    local vim = game:GetService("VirtualInputManager")
+                                    local kc = jumpKeyCodes[lureIdx]
+                                    if vim and kc then
+                                        vim:SendKeyEvent(true, kc, false, game)
+                                        task.delay(0.02, function()
+                                            pcall(function() vim:SendKeyEvent(false, kc, false, game) end)
+                                        end)
+                                    end
                                 end
                             end)
                         end
