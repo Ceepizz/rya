@@ -1725,6 +1725,16 @@ local function triggerSpotSwing(idx, spot)
     end
 end
 
+local function isValidLureSeq(t)
+    if type(t) ~= "table" or #t < 2 then return false end
+    for i, n in ipairs(t) do
+        if type(n) ~= "number" or n < 1 or n > 4 or math.floor(n) ~= n then
+            return false
+        end
+    end
+    return true
+end
+
 local function getLuresSequence(miniGameGui)
     local bait1 = miniGameGui:FindFirstChild("Bait1", true)
     if bait1 and typeof(getconnections) == "function" and typeof(getupvalues) == "function" then
@@ -1740,26 +1750,12 @@ local function getLuresSequence(miniGameGui)
                     if type(u1) == "function" then
                         local ups2 = getupvalues(u1)
                         for _, u2 in pairs(ups2) do
-                            if type(u2) == "table" and #u2 >= 3 then
-                                local valid = true
-                                for _, n in ipairs(u2) do
-                                    if type(n) ~= "number" or n < 1 or n > 4 then
-                                        valid = false
-                                        break
-                                    end
-                                end
-                                if valid then return u2 end
+                            if isValidLureSeq(u2) then
+                                return u2
                             end
                         end
-                    elseif type(u1) == "table" and #u1 >= 3 then
-                        local valid = true
-                        for _, n in ipairs(u1) do
-                            if type(n) ~= "number" or n < 1 or n > 4 then
-                                valid = false
-                                break
-                            end
-                        end
-                        if valid then return u1 end
+                    elseif isValidLureSeq(u1) then
+                        return u1
                     end
                 end
             end
@@ -1773,15 +1769,8 @@ local function getLuresSequence(miniGameGui)
                 if info and info.source and info.source:find("MiniGameClient") then
                     local ups = getupvalues(fn)
                     for _, upVal in pairs(ups) do
-                        if type(upVal) == "table" and #upVal >= 3 then
-                            local valid = true
-                            for _, n in ipairs(upVal) do
-                                if type(n) ~= "number" or n < 1 or n > 4 then
-                                    valid = false
-                                    break
-                                end
-                            end
-                            if valid then return upVal end
+                        if isValidLureSeq(upVal) then
+                            return upVal
                         end
                     end
                 end
@@ -1951,7 +1940,7 @@ local function stepMiniGame()
 
         if isLures and turnLabel and turnLabel.Visible and turnLabel.Text:find("YOUR TURN") then
             local sequence = getLuresSequence(miniGameGui)
-            if sequence and #sequence >= 3 then
+            if sequence and #sequence >= 2 then
                 luresRunning = true
                 task.spawn(function()
                     local baitButtons = {}
