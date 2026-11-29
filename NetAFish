@@ -1498,85 +1498,73 @@ local function enterTurretMode()
     end
 end
 
-local function getSpearGunOrigin()
-    local _, promptPart = getMySpearPrompt()
-    if promptPart then
-        return promptPart.Position
-    end
-    local char = LocalPlayer.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if hrp then
-        return hrp.Position
-    end
-    local cam = workspace.CurrentCamera
-    return cam and cam.CFrame.Position or Vector3.zero
-end
-
-local function getClosestBossPoint(folderName, pathFn, startAttr, gunPos, maxRange)
-    local folder = workspace:FindFirstChild(folderName)
-    if folder then
-        local bestPos, bestDist = nil, math.huge
-        for _, part in ipairs(folder:GetDescendants()) do
-            if part:IsA("BasePart") and not part.Name:find("Range") then
-                local ok, pt = pcall(part.GetClosestPointOnSurface, part, gunPos)
-                local pos = (ok and typeof(pt) == "Vector3") and pt or part.Position
-                local dist = (pos - gunPos).Magnitude
-                if dist < bestDist then
-                    bestDist = dist
-                    bestPos = pos
+local function getBossAimPosition()
+    if workspace:GetAttribute("MegActive") == true then
+        local megFolder = workspace:FindFirstChild("MegalodonLocal")
+        if megFolder then
+            local megMesh = megFolder:FindFirstChild("Megalodon")
+            if megMesh and megMesh:IsA("BasePart") then
+                return megMesh.Position
+            end
+            for _, part in ipairs(megFolder:GetDescendants()) do
+                if part:IsA("BasePart") and not part.Name:find("Range") then
+                    return part.Position
                 end
             end
         end
-        if bestPos then
-            return bestPos, bestDist <= maxRange
+        if FishingShared and FishingShared.MegPos then
+            local start = workspace:GetAttribute("MegStart") or workspace:GetServerTimeNow()
+            return FishingShared.MegPos(workspace:GetServerTimeNow() - start)
         end
-    end
-
-    if pathFn then
-        local start = workspace:GetAttribute(startAttr) or workspace:GetServerTimeNow()
-        local elapsed = workspace:GetServerTimeNow() - start
-        local pos = pathFn(elapsed)
-        if pos then
-            local travelTime = math.clamp((pos - gunPos).Magnitude / 280, 0.12, 1.2)
-            local ledPos = pathFn(elapsed + travelTime) or pos
-            return ledPos, (ledPos - gunPos).Magnitude <= maxRange
-        end
-    end
-
-    return nil, false
-end
-
-local function getBossAimPosition()
-    local gunPos = getSpearGunOrigin()
-
-    if workspace:GetAttribute("MegActive") == true then
-        local maxRange = (FishingShared and FishingShared.Megalodon and FishingShared.Megalodon.Range) or 200
-        return getClosestBossPoint("MegalodonLocal", FishingShared and FishingShared.MegPos, "MegStart", gunPos, maxRange)
     end
 
     if workspace:GetAttribute("BloopActive") == true then
-        local maxRange = (FishingShared and FishingShared.Bloop and FishingShared.Bloop.Range) or 230
-        return getClosestBossPoint("BloopLocal", FishingShared and FishingShared.BloopPos, "BloopStart", gunPos, maxRange)
+        local bloopFolder = workspace:FindFirstChild("BloopLocal")
+        if bloopFolder then
+            local bloopMesh = bloopFolder:FindFirstChild("Bloop")
+            if bloopMesh and bloopMesh:IsA("BasePart") then
+                return bloopMesh.Position
+            end
+            for _, part in ipairs(bloopFolder:GetDescendants()) do
+                if part:IsA("BasePart") and not part.Name:find("Range") then
+                    return part.Position
+                end
+            end
+        end
+        if FishingShared and FishingShared.BloopPos then
+            local start = workspace:GetAttribute("BloopStart") or workspace:GetServerTimeNow()
+            return FishingShared.BloopPos(workspace:GetServerTimeNow() - start)
+        end
     end
 
     if workspace:GetAttribute("BloodmawActive") == true then
-        local maxRange = (FishingShared and FishingShared.Bloodmaw and FishingShared.Bloodmaw.Range) or 230
-        return getClosestBossPoint("BloodmawLocal", FishingShared and FishingShared.BloodmawPos, "BloodmawStart", gunPos, maxRange)
+        local bmFolder = workspace:FindFirstChild("BloodmawLocal")
+        if bmFolder then
+            local bmMesh = bmFolder:FindFirstChild("Bloodmaw")
+            if bmMesh and bmMesh:IsA("BasePart") then
+                return bmMesh.Position
+            end
+            for _, part in ipairs(bmFolder:GetDescendants()) do
+                if part:IsA("BasePart") and not part.Name:find("Range") then
+                    return part.Position
+                end
+            end
+        end
+        if FishingShared and FishingShared.BloodmawPos then
+            local start = workspace:GetAttribute("BloodmawStart") or workspace:GetServerTimeNow()
+            return FishingShared.BloodmawPos(workspace:GetServerTimeNow() - start)
+        end
     end
 
-    return nil, false
+    return nil
 end
 
 task.spawn(function()
     while true do
         local bossActive = (workspace:GetAttribute("MegActive") == true) or (workspace:GetAttribute("BloopActive") == true) or (workspace:GetAttribute("BloodmawActive") == true)
         local inTurret = LocalPlayer:GetAttribute("TurretMode") == true
-        local aimPos, inRange = nil, false
-        if autoShootBoss and bossActive then
-            aimPos, inRange = getBossAimPosition()
-        end
 
-        if autoShootBoss and bossActive and inRange then
+        if autoShootBoss and bossActive then
             if not inTurret then
                 if os.clock() - lastEnterAttempt >= 1.5 then
                     lastEnterAttempt = os.clock()
@@ -1584,6 +1572,7 @@ task.spawn(function()
                 end
                 task.wait(0.2)
             else
+                local aimPos = getBossAimPosition()
                 if not aimPos then
                     local cam = workspace.CurrentCamera
                     aimPos = cam and (cam.CFrame.Position + cam.CFrame.LookVector * 120) or Vector3.new(0, -5, 0)
