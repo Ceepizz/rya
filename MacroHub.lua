@@ -1,14 +1,43 @@
+
+local loader = [==[
+if not game:IsLoaded() then
+    game.Loaded:Wait()
+end
+
 local scripts = {
-    [1176784616] = "https://raw.githubusercontent.com/Ceepizz/rya/refs/heads/main/AutoProgress.lua",
+    [1176784616] = "https://raw.githubusercontent.com/Ceepizz/rya/refs/heads/main/TowerDefense",
     [123456789] = "https://example.com/other-game.lua",
 }
 
 local url = scripts[game.GameId]
+if not url then return end
 
-if url then
+local env = (getgenv and getgenv()) or shared or _G
+
+if env.__MacroHubLoaderGame == game then
+    return
+end
+
+env.__MacroHubLoaderGame = game
+
+local QueueOnTeleport =
+    queue_on_teleport
+    or queueonteleport
+    or (syn and syn.queue_on_teleport)
+
+local template = %q
+
+if type(QueueOnTeleport) == "function" then
     pcall(function()
-        local source = game:HttpGet(url)
-        local run = assert(loadstring(source))
-        run()
+        QueueOnTeleport(string.format(template, template))
     end)
 end
+
+pcall(function()
+    local source = game:HttpGet(url)
+    local run = assert(loadstring(source))
+    run()
+end)
+]==]
+
+loadstring(string.format(loader, loader))()
