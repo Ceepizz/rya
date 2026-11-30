@@ -1708,8 +1708,10 @@ function Library:Window(config)
     end
     local coreGui = game:GetService("CoreGui")
     for _, container in ipairs({coreGui, playerGui}) do
-        local old = container:FindFirstChild("MacroHubUI")
-        if old then old:Destroy() end
+        for _, guiName in ipairs({"MacroHubUI", "MacroHubFloatingUI"}) do
+            local old = container:FindFirstChild(guiName)
+            if old then old:Destroy() end
+        end
     end
     local gui = create("ScreenGui", {
         Name = "MacroHubUI", ResetOnSpawn = false, IgnoreGuiInset = false,
@@ -1721,6 +1723,12 @@ function Library:Window(config)
     if not parentedToCore then
         gui.Parent = playerGui
     end
+    -- Floating icon uses the full viewport; the main UI keeps its safe inset.
+    local floatingGui = create("ScreenGui", {
+        Name = "MacroHubFloatingUI", ResetOnSpawn = false, IgnoreGuiInset = true,
+        DisplayOrder = 1000, ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    })
+    floatingGui.Parent = gui.Parent
     local main = round(create("Frame", {
         Name = "Main", AnchorPoint = Vector2.new(.5, .5),
         Position = UDim2.fromScale(.5, .5), Size = UDim2.fromOffset(width, height),
@@ -1876,7 +1884,6 @@ function Library:Window(config)
         self.Minimized = minimized
         main.Visible = not minimized
         if floating then
-            if minimized then floating.Position = UDim2.fromScale(0.5, 0.5) end
             floating.Visible = minimized
         end
     end
@@ -1901,7 +1908,7 @@ function Library:Window(config)
         Position = UDim2.fromScale(.5, .5), Size = UDim2.fromOffset(floatingSize, floatingSize),
         BackgroundTransparency = 1, Image = "rbxassetid://" .. (selectedTheme == "Dark" and "76956733094432" or "95122283075110"),
         ScaleType = Enum.ScaleType.Fit, Visible = false, Active = false, ZIndex = 50
-    }, gui)
+    }, floatingGui)
     local function inHexagon(screenPos)
         local center = floating.AbsolutePosition + floating.AbsoluteSize * 0.5
         local hx = (floating.AbsoluteSize.X * 0.5) * HEX_W_SCALE
@@ -1923,11 +1930,13 @@ function Library:Window(config)
         if i.UserInputType ~= Enum.UserInputType.MouseMovement and i.UserInputType ~= Enum.UserInputType.Touch then return end
         local delta = i.Position - floatingStart
         if delta.Magnitude > 5 then moved = true end
-        local view = safeViewportSize()
-        local half = floatingSize * 0.5
+        local view = floatingGui.AbsoluteSize
+        -- Clamp to the visible hexagon, not the ImageLabel's transparent square.
+        local halfX = floating.AbsoluteSize.X * 0.5 * HEX_W_SCALE + 4
+        local halfY = floating.AbsoluteSize.Y * 0.5 * HEX_H_SCALE + 4
         floating.Position = UDim2.fromOffset(
-            math.clamp(view.X * floatPosition.X.Scale + floatPosition.X.Offset + delta.X, half, math.max(half, view.X - half)),
-            math.clamp(view.Y * floatPosition.Y.Scale + floatPosition.Y.Offset + delta.Y, half, math.max(half, view.Y - half))
+            math.clamp(view.X * floatPosition.X.Scale + floatPosition.X.Offset + delta.X, halfX, math.max(halfX, view.X - halfX)),
+            math.clamp(view.Y * floatPosition.Y.Scale + floatPosition.Y.Offset + delta.Y, halfY, math.max(halfY, view.Y - halfY))
         )
     end)
     listen(UserInputService.InputEnded, function(i)
@@ -2262,6 +2271,7 @@ function Library:Window(config)
         alive = false
         for _, c in ipairs(connections) do c:Disconnect() end
         if gui then gui:Destroy() end
+        if floatingGui then floatingGui:Destroy() end
     end
     listen(UserInputService.InputBegan, function(i, processed)
         if processed then return end
