@@ -3115,6 +3115,9 @@ function Library:Window(config)
     local REC_PRIMARY = Color3.fromRGB(246, 73, 112)
     local REC_DARK = Color3.fromRGB(137, 30, 68)
     local REC_SHINE = Color3.fromRGB(255, 171, 191)
+    local TRANSITION_PRIMARY = Color3.fromRGB(251, 192, 43)
+    local TRANSITION_DARK = Color3.fromRGB(146, 88, 12)
+    local TRANSITION_SHINE = Color3.fromRGB(255, 237, 154)
     local innerGradients = {}
 
     -- Only page headings receive the blue gradient; controls retain their themed text colors.
@@ -3165,14 +3168,28 @@ function Library:Window(config)
     borderGradient.Name = "V3ActivityGradient"
     borderGradient.Enabled = false
     if border then borderGradient.Parent = border end
-    local farming, recording, statusAlert, mode = false, false, false, nil
-    local function isAlertStatus(value)
+    local farming, recording = false, false
+    local statusGlow, mode
+    local transitionWords = {"waiting", "loading", "serverhopping", "serverhop", "teleporting", "restarting"}
+    local function getStatusGlow(value)
         local normalized = tostring(value or ""):lower()
-        return normalized:find("not owned", 1, true) ~= nil
-            or normalized:find("required", 1, true) ~= nil
-            or normalized:find("missing", 1, true) ~= nil
-            or normalized:find("error", 1, true) ~= nil
-            or normalized:find("failed", 1, true) ~= nil
+        if normalized:find("not owned", 1, true)
+            or normalized:find("required", 1, true)
+            or normalized:find("missing", 1, true)
+            or normalized:find("error", 1, true)
+            or normalized:find("failed", 1, true) then
+            return "alert"
+        end
+
+        normalized = normalized:gsub("server[%s%-]+hop", "serverhop")
+        if normalized:find("searching for map", 1, true) or normalized:find("returning to lobby", 1, true) then
+            return "transition"
+        end
+        for _, word in ipairs(transitionWords) do
+            if normalized:find("%f[%a]" .. word .. "%f[%A]") then
+                return "transition"
+            end
+        end
     end
     local pulseOuter, pulseInner, travelingShine
 
@@ -3183,7 +3200,7 @@ function Library:Window(config)
     end
 
     local function renderGlow(force)
-        local nextMode = recording and "recording" or (statusAlert and "alert" or (farming and "farm" or "idle"))
+        local nextMode = recording and "recording" or statusGlow or (farming and "farm" or "idle")
         if nextMode == mode and not force then return end
         mode = nextMode
         stopGlowAnimations()
@@ -3202,9 +3219,14 @@ function Library:Window(config)
         end
 
         local isRed = mode == "recording" or mode == "alert"
-        local primary = isRed and REC_PRIMARY or FARM_PRIMARY
-        local dark = isRed and REC_DARK or FARM_DARK
-        local shine = isRed and REC_SHINE or FARM_SHINE
+        local primary, dark, shine
+        if isRed then
+            primary, dark, shine = REC_PRIMARY, REC_DARK, REC_SHINE
+        elseif mode == "transition" then
+            primary, dark, shine = TRANSITION_PRIMARY, TRANSITION_DARK, TRANSITION_SHINE
+        else
+            primary, dark, shine = FARM_PRIMARY, FARM_DARK, FARM_SHINE
+        end
         local pulseSpeed = isRed and 1.2 or 1.5
 
         -- A subtle inset glow supports the thin border, without a heavy neon ring.
@@ -3266,9 +3288,9 @@ function Library:Window(config)
     -- Keep the rim synchronized with automation status changes, not just toggle changes.
     local baseSetProfileStatus = window.SetProfileStatus
     function window:SetProfileStatus(value)
-        local nextAlert = isAlertStatus(value)
-        if statusAlert ~= nextAlert then
-            statusAlert = nextAlert
+        local nextStatusGlow = getStatusGlow(value)
+        if statusGlow ~= nextStatusGlow then
+            statusGlow = nextStatusGlow
             renderGlow()
         end
         baseSetProfileStatus(self, value)
