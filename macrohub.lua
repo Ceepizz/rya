@@ -1664,7 +1664,7 @@ function Library:Window(config)
     local registered, connections, tabs = {}, {}, {}
     local alive, selected, minimized, maximized, oldSize = true, nil, false, false, nil
     local globalStatus = "Idle"
-    local profileStats = {Level = 0, Coins = 0, Gems = 0}
+    local profileStats = {Level = 0, Coins = 0, Gems = 0, Wins = 0, Losses = 0}
     local profileView
     local refreshProfileStats
     local refreshBadges
@@ -1869,7 +1869,7 @@ function Library:Window(config)
     end
     function window:SetProfileStats(values)
         if type(values) ~= "table" then return end
-        for _, key in ipairs({"Level", "Coins", "Gems"}) do
+        for _, key in ipairs({"Level", "Coins", "Gems", "Wins", "Losses"}) do
             if tonumber(values[key]) then profileStats[key] = tonumber(values[key]) end
         end
         if refreshProfileStats then refreshProfileStats() end
@@ -2201,15 +2201,17 @@ function Library:Window(config)
         if tabDisplay.Text ~= selected.Title then tabDisplay.Text = selected.Title end
         local status = tostring(globalStatus or "Idle")
         local normalized = status:lower()
-        if normalized:find("^running") or normalized:find("^recording") then
-            statusDisplay.TextColor3 = selectedTheme == "Light" and Color3.fromRGB(19, 130, 77) or Color3.fromRGB(74, 222, 128)
-        elseif normalized:find("error", 1, true) or normalized:find("failed", 1, true)
+        normalized = normalized:gsub("server[%s%-]+hop", "serverhop")
+        if normalized:find("error", 1, true) or normalized:find("failed", 1, true)
             or normalized:find("not owned", 1, true)
             or normalized:find("required", 1, true)
             or normalized:find("missing", 1, true) then
             statusDisplay.TextColor3 = selectedTheme == "Light" and Color3.fromRGB(177, 43, 67) or Color3.fromRGB(251, 113, 133)
-        elseif normalized:find("waiting", 1, true) then
+        elseif normalized:find("waiting", 1, true) or normalized:find("loading", 1, true)
+            or normalized:find("serverhop", 1, true) then
             statusDisplay.TextColor3 = selectedTheme == "Light" and Color3.fromRGB(146, 94, 12) or Color3.fromRGB(251, 191, 36)
+        elseif normalized:find("^running") or normalized:find("^recording") then
+            statusDisplay.TextColor3 = selectedTheme == "Light" and Color3.fromRGB(19, 130, 77) or Color3.fromRGB(74, 222, 128)
         else
             statusDisplay.TextColor3 = palette.Sub
         end
@@ -2424,8 +2426,16 @@ function Library:Window(config)
         end)
         local displayName = makeText(frame, player.DisplayName or player.Name, 17, true)
         displayName.RichText = false
-        displayName.Position, displayName.Size = UDim2.fromOffset(93, 34), UDim2.new(1, -110, 0, 23)
+        displayName.Position, displayName.Size = UDim2.fromOffset(93, 14), UDim2.new(1, -110, 0, 23)
         displayName.TextYAlignment = Enum.TextYAlignment.Center
+        local recordRow = create("Frame", {
+            Name = "RecordStatsRow", BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(93, 45), Size = UDim2.new(1, -109, 0, 33)
+        }, frame)
+        create("UIListLayout", {
+            FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder,
+            Padding = UDim.new(0, 8)
+        }, recordRow)
         local statRow = create("Frame", {
             Name = "StatsRow", BackgroundTransparency = 1, Position = UDim2.fromOffset(16, 90),
             Size = UDim2.new(1, -32, 0, 34)
@@ -2435,17 +2445,27 @@ function Library:Window(config)
             Padding = UDim.new(0, 8)
         }, statRow)
         local statLabels = {}
-        for i, key in ipairs({"Level", "Coins", "Gems"}) do
-            local cell = round(create("Frame", {
-                Name = key .. "Chip", LayoutOrder = i, BackgroundTransparency = 0,
-                Size = UDim2.new(1/3, -6, 1, 0), BorderSizePixel = 0
-            }, statRow), 9)
-            themed(cell, "BackgroundColor3", "Input")
-            makeStroke(cell)
-            local lbl = makeText(cell, "", 12, false, "Text")
-            lbl.TextXAlignment, lbl.TextYAlignment = Enum.TextXAlignment.Center, Enum.TextYAlignment.Center
-            lbl.Size = UDim2.fromScale(1, 1)
-            statLabels[key] = lbl
+        local rows = {
+            {Frame = recordRow, Keys = {"Wins", "Losses", "WinRatio"}},
+            {Frame = statRow, Keys = {"Level", "Coins", "Gems"}}
+        }
+        for _, row in ipairs(rows) do
+            for i, key in ipairs(row.Keys) do
+                local cell = round(create("Frame", {
+                    Name = key .. "Chip", LayoutOrder = i, BackgroundTransparency = 0,
+                    Size = UDim2.new(1/3, -6, 1, 0), BorderSizePixel = 0
+                }, row.Frame), 9)
+                themed(cell, "BackgroundColor3", "Input")
+                makeStroke(cell)
+                local lbl = makeText(cell, "", 12, false, "Text")
+                lbl.TextXAlignment, lbl.TextYAlignment = Enum.TextXAlignment.Center, Enum.TextYAlignment.Center
+                lbl.Size = UDim2.fromScale(1, 1)
+                if row.Frame == recordRow then
+                    lbl.TextScaled = true
+                    create("UITextSizeConstraint", {MinTextSize = 9, MaxTextSize = 12}, lbl)
+                end
+                statLabels[key] = lbl
+            end
         end
         local function comma(n)
             local value = tostring(math.floor(tonumber(n) or 0))
@@ -2460,8 +2480,17 @@ function Library:Window(config)
             local colors = selectedTheme == "Light"
                 and {Level = "#166DBB", Coins = "#956400", Gems = "#7D49BE"}
                 or {Level = "#38BDF8", Coins = "#FACC15", Gems = "#C084FC"}
+            colors.Wins, colors.Losses, colors.WinRatio = "#4ADE80", "#F87171", "#FFFFFF"
+            local names = {Wins = "Win", Losses = "Lose", WinRatio = "Win Ratio"}
             for key, lbl in pairs(statLabels) do
-                lbl.Text = key .. '  <font color="' .. colors[key] .. '"><b>' .. comma(profileStats[key]) .. '</b></font>'
+                local value
+                if key == "WinRatio" then
+                    value = profileStats.Losses > 0
+                        and string.format("%.2f", profileStats.Wins / profileStats.Losses) or "N/A"
+                else
+                    value = comma(profileStats[key])
+                end
+                lbl.Text = (names[key] or key) .. '  <font color="' .. colors[key] .. '"><b>' .. value .. '</b></font>'
             end
         end
         profileView = {Frame = frame, Avatar = avatar, Stats = statLabels}
