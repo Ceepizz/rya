@@ -172,6 +172,16 @@ task.spawn(function()
         hookRemoteAction("BloodmawEvent", function(a) return a == "loot"   end) -- BloodmawEndUI
         hookRemoteAction("PirateEvent",   function(a) return a == "end"    end) -- PirateEndUI
         hookRemoteAction("HarvestPing",   function(a) return type(a) == "table" and a.kind == "bossGot" end) -- GobblerRewardUI
+        hookRemoteAction("MothershipEvent", function(a)
+            if a == "loot" then
+                local mothershipEvent = remotes:FindFirstChild("MothershipEvent")
+                if mothershipEvent then
+                    pcall(function() mothershipEvent:FireServer("closed") end)
+                end
+                return true
+            end
+            return false
+        end) -- MothershipEndUI; preserve board/stats/turret events
         hookRemoteAction("BossEvent", function(a)
             if a == "loot" or a == "board" then
                 local bossEvent = remotes:FindFirstChild("BossEvent")
@@ -219,6 +229,7 @@ task.spawn(function()
             BloodmawEndUI   = "BloodmawClaim",
             PirateEndUI     = "PirateEndOK",
             GobblerRewardUI = "GobblerClaim",
+            MothershipEndUI = "MothershipClaim",
         }
         for uiName, btnName in pairs(openButtons) do
             local ui = playerGui:FindFirstChild(uiName)
@@ -1442,6 +1453,26 @@ local function getMySpearPrompt()
     return nil, nil
 end
 
+-- Match the current MothershipClient eligibility checks.
+local function isMothershipActive()
+    local mothership = FishingShared and FishingShared.Mothership
+    if not mothership or workspace:GetAttribute("MothershipActive") ~= true then
+        return false
+    end
+    local tutStep = LocalPlayer:GetAttribute("TutStep")
+    if tutStep == nil or (type(tutStep) == "number" and tutStep < 10) then
+        return false
+    end
+    return (tonumber(LocalPlayer:GetAttribute("Rebirths")) or 0) >= (mothership.NeedRebirth or 4)
+end
+
+local function isAnyBossActive()
+    return workspace:GetAttribute("MegActive") == true
+        or workspace:GetAttribute("BloopActive") == true
+        or workspace:GetAttribute("BloodmawActive") == true
+        or isMothershipActive()
+end
+
 local function enterTurretMode()
     local char = LocalPlayer.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
@@ -1453,6 +1484,7 @@ local function enterTurretMode()
     local megEvent = remotes and remotes:FindFirstChild("MegEvent") or MegEvent
     local bloopEvent = remotes and remotes:FindFirstChild("BloopEvent") or BloopEvent
     local bloodmawEvent = remotes and remotes:FindFirstChild("BloodmawEvent")
+    local mothershipEvent = remotes and remotes:FindFirstChild("MothershipEvent")
 
     -- 1. Direct server remotes (instant entry)
     if workspace:GetAttribute("MegActive") == true and megEvent then
@@ -1461,6 +1493,8 @@ local function enterTurretMode()
         pcall(function() bloopEvent:FireServer("enter") end)
     elseif workspace:GetAttribute("BloodmawActive") == true and bloodmawEvent then
         pcall(function() bloodmawEvent:FireServer("enter") end)
+    elseif isMothershipActive() and mothershipEvent then
+        pcall(function() mothershipEvent:FireServer("enter") end)
     end
 
     -- 2. On-screen TurretGo button fallback
@@ -1556,12 +1590,21 @@ local function getBossAimPosition()
         end
     end
 
+    if isMothershipActive() and type(FishingShared.MothershipPos) == "function" then
+        local now = workspace:GetServerTimeNow()
+        local start = workspace:GetAttribute("MothershipStart") or now
+        local ok, position = pcall(FishingShared.MothershipPos, now - start)
+        if ok and typeof(position) == "Vector3" then
+            return position
+        end
+    end
+
     return nil
 end
 
 task.spawn(function()
     while true do
-        local bossActive = (workspace:GetAttribute("MegActive") == true) or (workspace:GetAttribute("BloopActive") == true) or (workspace:GetAttribute("BloodmawActive") == true)
+        local bossActive = isAnyBossActive()
         local inTurret = LocalPlayer:GetAttribute("TurretMode") == true
 
         if autoShootBoss and bossActive then
@@ -1573,16 +1616,19 @@ task.spawn(function()
                 task.wait(0.2)
             else
                 local aimPos = getBossAimPosition()
-                if not aimPos then
+                -- Do not use an arbitrary camera target for the airborne boss.
+                if not aimPos and not isMothershipActive() then
                     local cam = workspace.CurrentCamera
                     aimPos = cam and (cam.CFrame.Position + cam.CFrame.LookVector * 120) or Vector3.new(0, -5, 0)
                 end
 
                 pcall(function()
+                    if not aimPos then return end
                     local remotes = ReplicatedStorage:FindFirstChild("Remotes")
                     local megEv = remotes and remotes:FindFirstChild("MegEvent") or MegEvent
                     local bloopEv = remotes and remotes:FindFirstChild("BloopEvent") or BloopEvent
                     local bloodmawEv = remotes and remotes:FindFirstChild("BloodmawEvent")
+                    local mothershipEv = remotes and remotes:FindFirstChild("MothershipEvent")
 
                     if workspace:GetAttribute("MegActive") == true and megEv then
                         megEv:FireServer("fire", aimPos)
@@ -1590,10 +1636,19 @@ task.spawn(function()
                         bloopEv:FireServer("fire", aimPos)
                     elseif workspace:GetAttribute("BloodmawActive") == true and bloodmawEv then
                         bloodmawEv:FireServer("fire", aimPos)
+                    elseif isMothershipActive() and mothershipEv then
+                        mothershipEv:FireServer("fire", aimPos)
                     end
                 end)
 
-                task.wait(2)
+                local cooldown = 2
+                if isMothershipActive()
+                    and workspace:GetAttribute("MegActive") ~= true
+                    and workspace:GetAttribute("BloopActive") ~= true
+                    and workspace:GetAttribute("BloodmawActive") ~= true then
+                    cooldown = math.max(2, tonumber(FishingShared.Mothership.Cooldown) or 2)
+                end
+                task.wait(cooldown)
             end
         else
             if inTurret then
@@ -1602,9 +1657,11 @@ task.spawn(function()
                     local megEv = remotes and remotes:FindFirstChild("MegEvent") or MegEvent
                     local bloopEv = remotes and remotes:FindFirstChild("BloopEvent") or BloopEvent
                     local bloodmawEv = remotes and remotes:FindFirstChild("BloodmawEvent")
+                    local mothershipEv = remotes and remotes:FindFirstChild("MothershipEvent")
                     if megEv then megEv:FireServer("leave") end
                     if bloopEv then bloopEv:FireServer("leave") end
                     if bloodmawEv then bloodmawEv:FireServer("leave") end
+                    if mothershipEv then mothershipEv:FireServer("leave") end
                 end)
             end
 
@@ -1623,13 +1680,13 @@ end)
 
 AutomationTab:Toggle({
     Title = "Auto Boss (Turret & Fire)",
-    Desc = "Auto enters Turret Mode when Megalodon/Bloop/Bloodmaw arrives, aims & fires, then returns to fishing",
+    Desc = "Auto fights Megalodon/Bloop/Bloodmaw/Mothership (4+ rebirths), then returns to fishing",
     Value = Config.AutoShootBoss,
     Callback = function(state)
         autoShootBoss = state
         Config.AutoShootBoss = state
         saveConfig()
-        if state and ((workspace:GetAttribute("MegActive") == true) or (workspace:GetAttribute("BloopActive") == true) or (workspace:GetAttribute("BloodmawActive") == true)) then
+        if state and isAnyBossActive() then
             task.spawn(enterTurretMode)
         end
     end
