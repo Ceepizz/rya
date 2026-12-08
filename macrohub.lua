@@ -2755,12 +2755,41 @@ function Library:Window(config)
             open = not open
             sizeOpen()
         end)
+        function handle:SetVisible(value)
+            frame.Visible = value == true
+            if not frame.Visible then self:Close() end
+        end
         handle:Refresh(choices)
         handle:SetValue(selectedValue)
         return handle
     end
     -- Opt-in searchable, categorized multi-select for Tower XP and similar menus.
     -- The existing Tab:Dropdown remains unchanged for all other settings.
+    function Tab:ActionRow(options)
+        options = options or {}
+        local actions = options.Buttons or {}
+        local frame = self:_card(62)
+        local title, desc = headings(frame, options, #actions * 112 + 20)
+        fitCardContent(frame, title, desc, 62)
+        local buttons = {}
+        for index, action in ipairs(actions) do
+            local button = round(create("TextButton", {
+                Text = tostring(action.Text or "Action"), Font = Enum.Font.GothamBold,
+                TextSize = 12, AutoButtonColor = false, BorderSizePixel = 0,
+                Size = UDim2.fromOffset(104, 32), AnchorPoint = Vector2.new(1, .5),
+                Position = UDim2.new(1, -12 - (#actions - index) * 112, .5, 0)
+            }, frame), 8)
+            themed(button, "BackgroundColor3", "Accent")
+            themed(button, "TextColor3", "Text")
+            buttons[index] = button
+            listen(button.MouseButton1Click, function()
+                if type(action.Callback) == "function" then task.spawn(action.Callback) end
+            end)
+        end
+        return {Instance = {Frame = frame},
+            SetButtonText = function(_, index, text) if buttons[index] then buttons[index].Text = tostring(text) end end,
+            SetDesc = function(_, text) if desc then desc.Text = tostring(text or "") end end}
+    end
     function Tab:MultiSelectDropdown(options)
         options = options or {}
         local items = options.Options or options.List or {}
@@ -2857,7 +2886,9 @@ function Library:Window(config)
             return tostring(value or ""):lower()
         end
         local function displaySummary()
-            if #selected == 0 then
+            if options.CompactSummary then
+                summary.Text = #selected == 0 and "Select towers" or (tostring(#selected) .. " selected")
+            elseif #selected == 0 then
                 summary.Text = "Select towers (0/" .. maxSelections .. ")"
             else
                 summary.Text = "(" .. tostring(#selected) .. "/" .. tostring(maxSelections) .. ") "
@@ -2880,14 +2911,14 @@ function Library:Window(config)
                     and tostring(item.Category or "") or ""
                 if name ~= ""
                     and (category == "All" or group == category)
-                    and normalize(name):find(normalize(searchText), 1, true) then
-                    visibleItems[#visibleItems + 1] = {Name = name, Category = group}
+                    and normalize(type(item) == "table" and (item.Label or name) or name):find(normalize(searchText), 1, true) then
+                    visibleItems[#visibleItems + 1] = {Name = name, Label = type(item) == "table" and tostring(item.Label or name) or name, Category = group}
                 end
             end
             for index, item in ipairs(visibleItems) do
                 local checked = selectedLookup[item.Name] == true
                 local button = round(create("TextButton", {
-                    Text = (checked and "  ✓  " or "     ") .. item.Name,
+                    Text = (checked and "  ✓  " or "     ") .. item.Label,
                     TextXAlignment = Enum.TextXAlignment.Left,
                     Font = Enum.Font.GothamMedium, TextSize = 12,
                     BorderSizePixel = 0, AutoButtonColor = false,
@@ -2897,6 +2928,7 @@ function Library:Window(config)
                 themed(button, "BackgroundColor3", "Hover")
                 themed(button, "TextColor3", "Text")
                 local tag = makeText(button, item.Category, 11, false, "Sub")
+                tag.Visible = item.Category ~= ""
                 tag.Position = UDim2.new(1, -78, 0, 6)
                 tag.Size = UDim2.fromOffset(68, 16)
                 tag.TextXAlignment = Enum.TextXAlignment.Right
@@ -2947,7 +2979,7 @@ function Library:Window(config)
         function handle:Open()
             open = true
             searchPanel.Visible = options.Searchable ~= false
-            filterFrame.Visible = true
+            filterFrame.Visible = #categories > 0 or options.ShowSelectionActions == true
             optionList.Visible = true
             arrow.Rotation = 180
             render()
@@ -2966,6 +2998,28 @@ function Library:Window(config)
             end
             displaySummary()
             render()
+        end
+        function handle:SelectAll()
+            for _, item in ipairs(items) do
+                local name = asName(item)
+                local group = type(item) == "table" and tostring(item.Category or "") or ""
+                local label = type(item) == "table" and tostring(item.Label or name) or name
+                if name ~= "" and not selectedLookup[name] and #selected < maxSelections
+                    and (category == "All" or group == category)
+                    and normalize(label):find(normalize(searchText), 1, true) then
+                    selected[#selected + 1] = name
+                    selectedLookup[name] = true
+                end
+            end
+            displaySummary()
+            render()
+            if type(options.Callback) == "function" then task.spawn(options.Callback, table.clone(selected)) end
+        end
+        function handle:Clear()
+            selected, selectedLookup = {}, {}
+            displaySummary()
+            render()
+            if type(options.Callback) == "function" then task.spawn(options.Callback, {}) end
         end
         function handle:GetValue()
             return table.clone(selected)
@@ -2989,6 +3043,19 @@ function Library:Window(config)
             end)
         end
 
+        if options.ShowSelectionActions then
+            for index, action in ipairs({{Text = "Select All", Run = function() handle:SelectAll() end}, {Text = "Clear", Run = function() handle:Clear() end}}) do
+                local button = round(create("TextButton", {
+                    Text = action.Text, Font = Enum.Font.GothamMedium, TextSize = 12,
+                    AutoButtonColor = false, BorderSizePixel = 0,
+                    Position = UDim2.new((index - 1) / 2, 2, 0, 0),
+                    Size = UDim2.new(.5, -4, 1, 0)
+                }, filterFrame), 6)
+                themed(button, "BackgroundColor3", "Hover")
+                themed(button, "TextColor3", "Text")
+                listen(button.MouseButton1Click, action.Run)
+            end
+        end
         handle:SetValue(options.Value or {})
         handle:Close()
         return handle
@@ -3535,3 +3602,4 @@ function Library:Window(config)
 end
 
 return Library
+
