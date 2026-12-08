@@ -2075,7 +2075,103 @@ local function stepRushMiniGames(miniGameGui)
 end
 
 
-local function stepMiniGame()
+-- Reel timing from the live simulator, independent of the rendered needle.
+local reelMiniGameControl = nil
+local function stepReelMiniGame(miniGameGui, frameDelta)
+    local button = miniGameGui:FindFirstChild("ReelButton", true)
+    if button and not button:IsA("GuiButton") then
+        button = button:FindFirstChildWhichIsA("GuiButton", true)
+    end
+    if not button or not isMiniGameVisible(button, miniGameGui) then
+        reelMiniGameControl = nil
+        return false
+    end
+    if not reelMiniGameControl or reelMiniGameControl.button ~= button then
+        reelMiniGameControl = nil
+        if typeof(getconnections) == "function" then
+            for _, connection in ipairs(getconnections(button.MouseButton1Down)) do
+                if connection.Function then
+                    local context, state
+                    for _, value in pairs(miniGameUpvalues(connection.Function)) do
+                        if type(value) == "table" then
+                            if type(value.now) == "function" and type(value.over) == "function" then
+                                context = value
+                            elseif type(value.seenDist) == "function" and type(value.xAt) == "function"
+                                and type(value.zc) == "number" and type(value.zw) == "number" then
+                                state = value
+                            end
+                        end
+                    end
+                    if context and state then
+                        reelMiniGameControl = {button = button, context = context, state = state, action = connection.Function}
+                        break
+                    end
+                end
+            end
+        end
+    end
+    local control = reelMiniGameControl
+    if not control then return false end -- Use the visual green fallback below.
+    local context, state = control.context, control.state
+    if not context.live or context.over() then return true end
+    local now = context.now()
+    local duration = tonumber(state.dur) or tonumber(context.dur)
+    if type(now) ~= "number" or now < 0 or (duration and now >= duration)
+        or now < (tonumber(state.lockUntil) or -1) then return true end
+
+    -- This is the same recent-position test used by the actual press handler.
+    -- It includes the game's 150 ms grace window, even when drawing skipped it.
+    local distance = state.seenDist(now)
+    local yellow = state.zw * 0.15
+    local green = state.zw / 2
+    local shouldPress = distance <= yellow
+    if not shouldPress and distance <= green then
+        local delta = math.max(0, tonumber(frameDelta) or 1 / 60)
+        local horizon = math.clamp(delta * 1.25, 1 / 60, 0.4)
+        local nextTime = duration and math.min(now + horizon, duration - 0.001) or now + horizon
+        local predictedDistance = state.seenDist(nextTime)
+        local currentDistance = math.abs(state.xAt(now) - state.zc)
+        local movingAway = math.abs(state.xAt(now + 0.01) - state.zc) > currentDistance + 0.000001
+        -- Keep aiming for yellow at normal FPS. After a hitch, take a valid
+        -- green instead of waiting until the device has skipped both zones.
+        shouldPress = delta >= 0.15 or movingAway
+            or (delta >= 0.08 and predictedDistance > yellow)
+            or (duration ~= nil and now + horizon >= duration)
+    end
+    if shouldPress then
+        -- The official handler updates score, draws the next zone and records
+        -- one normal input. Its lockUntil prevents duplicate actions.
+        pcall(control.action)
+    end
+    return true
+end
+
+local function fireReelMiniGameInput(button)
+    if typeof(firesignal) == "function" then
+        return pcall(firesignal, button.MouseButton1Down)
+    end
+    if typeof(getconnections) == "function" then
+        for _, connection in ipairs(getconnections(button.MouseButton1Down)) do
+            if connection.Function then
+                return pcall(connection.Function)
+            end
+        end
+    end
+    local vim = game:GetService("VirtualInputManager")
+    if vim then
+        return pcall(function()
+            vim:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+            task.delay(0.02, function()
+                pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.Space, false, game) end)
+            end)
+        end)
+    end
+    return false
+end
+-- End reel timing controller
+
+
+local function stepMiniGame(frameDelta)
     if not autoMiniGame then return end
 
     local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
@@ -2125,7 +2221,10 @@ local function stepMiniGame()
     -- School Rush lanes and Rarity Rush crates use their real input handlers.
     if stepRushMiniGames(miniGameGui) then return end
 
-    -- 3. Auto-reel: Stop needle in the green / gold for PERFECT!
+    -- 3. Prefer real reel timing; accept green when frame hitches skip yellow.
+    if stepReelMiniGame(miniGameGui, frameDelta) then return end
+
+    -- Compatibility fallback when this executor cannot inspect the simulator.
     local needle, zone, reelBtn
     for _, desc in ipairs(miniGameGui:GetDescendants()) do
         if desc:IsA("Frame") then
@@ -2145,21 +2244,9 @@ local function stepMiniGame()
         local needlePos = needle.Position.X.Scale
         local dist = math.abs(needlePos - zoneCenter)
 
-        if dist <= (zoneWidth * 0.14) and (os.clock() - lastReelPress >= 0.35) then
+        if dist <= (zoneWidth * 0.5) and (os.clock() - lastReelPress >= 0.35) then
             lastReelPress = os.clock()
-            pcall(function()
-                if typeof(firesignal) == "function" then
-                    firesignal(reelBtn.MouseButton1Down)
-                    firesignal(reelBtn.MouseButton1Click)
-                end
-                local vim = game:GetService("VirtualInputManager")
-                if vim then
-                    vim:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
-                    task.delay(0.02, function()
-                        pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.Space, false, game) end)
-                    end)
-                end
-            end)
+            fireReelMiniGameInput(reelBtn)
         end
         return
     end
