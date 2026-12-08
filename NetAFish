@@ -333,6 +333,9 @@ local ContractsRemote = Remotes and Remotes:WaitForChild("Contracts", 10)
 local ContractPingEvent = Remotes and Remotes:WaitForChild("ContractPing", 10)
 local DailyChallengeRemote = Remotes and (Remotes:FindFirstChild("DailyChallenge") or Remotes:WaitForChild("DailyChallenge", 10))
 local DailyChallengePingEvent = Remotes and (Remotes:FindFirstChild("DailyChallengePing") or Remotes:WaitForChild("DailyChallengePing", 10))
+local ChallengeRemote = Remotes and (Remotes:FindFirstChild("Challenge") or Remotes:WaitForChild("Challenge", 10))
+local ChallengePingEvent = Remotes and (Remotes:FindFirstChild("ChallengePing") or Remotes:WaitForChild("ChallengePing", 10))
+local RewardsRemote = Remotes and (Remotes:FindFirstChild("Rewards") or Remotes:WaitForChild("Rewards", 10))
 local HelperActionRemote = Remotes and Remotes:WaitForChild("HelperAction", 10)
 local SpearActionRemote = Remotes and Remotes:WaitForChild("SpearAction", 10)
 local BoatActionRemote = Remotes and Remotes:WaitForChild("BoatAction", 10)
@@ -806,10 +809,85 @@ AutomationTab:Section({
 })
 
 local autoClaimContracts = Config.AutoClaimContracts
+
+-- Today challenge and timed gift claims
+local function createReadyRewardClaimer(remote, field, action, isReady, isEnabled)
+    local cachedState = nil
+    local checking = false
+    local lastFetch = -math.huge
+    local lastAttempts = {}
+    local controller = {}
+
+    function controller.invalidate()
+        lastFetch = -math.huge
+    end
+
+    function controller.check()
+        if not remote or checking or not isEnabled() then return end
+        checking = true
+        pcall(function()
+            local now = os.clock()
+            if not cachedState or now - lastFetch >= 10 then
+                lastFetch = now
+                local state = remote:InvokeServer("state")
+                if type(state) ~= "table" then return end
+                cachedState = state
+            end
+            if type(cachedState[field]) ~= "table" then return end
+
+            for index = 1, #cachedState[field] do
+                if not isEnabled() then break end
+                -- A claim reply may update other slots; use the latest state.
+                local slots = cachedState[field]
+                local slot = type(slots) == "table" and slots[index]
+                if type(slot) == "table" and not slot.claimed and isReady(slot)
+                    and os.clock() - (lastAttempts[index] or -math.huge) >= 5 then
+                    lastAttempts[index] = os.clock()
+                    local reply = remote:InvokeServer(action, index)
+                    if type(reply) == "table" then
+                        if type(reply.state) == "table" then cachedState = reply.state end
+                        local updated = type(cachedState[field]) == "table" and cachedState[field][index]
+                        if reply.ok and type(updated) == "table" then updated.claimed = true end
+                    end
+                end
+            end
+        end)
+        checking = false
+    end
+
+    return controller
+end
+
+local todayChallengeClaimer = createReadyRewardClaimer(ChallengeRemote, "tiers", "claim",
+    function(tier) return tier.done == true end,
+    function() return autoClaimContracts end)
+
+local readyGiftClaimer = createReadyRewardClaimer(RewardsRemote, "gifts", "claimGift",
+    function(gift) return gift.ready == true end,
+    function() return true end)
+
+local function checkAndClaimTodayChallenge()
+    todayChallengeClaimer.check()
+end
+
+local function checkAndClaimReadyGifts()
+    readyGiftClaimer.check()
+end
+
+if ChallengePingEvent then
+    ChallengePingEvent.OnClientEvent:Connect(function()
+        todayChallengeClaimer.invalidate()
+        if autoClaimContracts then task.spawn(checkAndClaimTodayChallenge) end
+    end)
+end
+-- End Today challenge and timed gift claims
+
+
 local checkingContracts = false
 local contractTimers = {}
 
 local function checkAndClaimContracts()
+    checkAndClaimTodayChallenge()
     if not autoClaimContracts or checkingContracts or not ContractsRemote then return end
     checkingContracts = true
 
@@ -887,7 +965,7 @@ end
 
 AutomationTab:Toggle({
     Title = "Auto Claim Contracts",
-    Desc = "Automatically claims completed Quick, Medium, and Long contracts",
+    Desc = "Claims completed Quick, Medium and Long contracts, plus Today challenge tiers",
     Value = Config.AutoClaimContracts,
     Callback = function(state)
         autoClaimContracts = state
@@ -2577,6 +2655,7 @@ task.spawn(function()
             checkAndClaimContracts()
         end
         checkAndClaimDailyChallenge()
+        checkAndClaimReadyGifts()
         if autoBuyBlackMarket and (os.clock() - lastBlackMarketCheck >= 10) then
             lastBlackMarketCheck = os.clock()
             checkAndBuyBlackMarket()
@@ -2621,6 +2700,7 @@ if autoClaimContracts then
     task.spawn(checkAndClaimContracts)
 end
 task.spawn(checkAndClaimDailyChallenge)
+task.spawn(checkAndClaimReadyGifts)
 if autoBuyBlackMarket then
     task.spawn(checkAndBuyBlackMarket)
 end
