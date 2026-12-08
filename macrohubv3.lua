@@ -2485,8 +2485,7 @@ function Library:Window(config)
             for key, lbl in pairs(statLabels) do
                 local value
                 if key == "WinRatio" then
-                    value = profileStats.Losses > 0
-                        and string.format("%.2f", profileStats.Wins / profileStats.Losses) or "N/A"
+                    value = string.format("%.2f", profileStats.Wins / math.max(profileStats.Losses, 1))
                 else
                     value = comma(profileStats[key])
                 end
