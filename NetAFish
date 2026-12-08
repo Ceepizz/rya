@@ -241,6 +241,35 @@ task.spawn(function()
     end
 end)
 
+-- Scout Saucer reward popup suppression (preserve the Xeno reward event).
+task.spawn(function()
+    local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+    local function dismissSaucer(ui)
+        if ui.Name ~= "SaucerRewardUI" or not ui:IsA("ScreenGui") then return end
+        ui.Enabled = false
+
+        task.defer(function()
+            local deadline = os.clock() + 5
+            while ui.Parent and os.clock() < deadline do
+                local button = ui:FindFirstChild("SaucerClaim", true)
+                if button and not button:IsA("GuiButton") then
+                    button = button:FindFirstChildWhichIsA("GuiButton", true)
+                end
+                if button and typeof(firesignal) == "function" then
+                    pcall(firesignal, button.MouseButton1Click)
+                end
+                task.wait(0.05)
+            end
+            if ui.Parent then ui:Destroy() end
+        end)
+    end
+
+    playerGui.ChildAdded:Connect(dismissSaucer)
+    local existing = playerGui:FindFirstChild("SaucerRewardUI")
+    if existing then dismissSaucer(existing) end
+end)
+
 local reconnecting = false
 local function handleReconnect()
     if reconnecting then return end
@@ -1827,6 +1856,171 @@ local function getLuresSequence(miniGameGui)
     return nil
 end
 
+-- Respect hidden windows, not just the button's own Visible property.
+local function isMiniGameVisible(object, root)
+    local current = object
+    while current do
+        if current:IsA("GuiObject") and not current.Visible then return false end
+        if current:IsA("ScreenGui") and not current.Enabled then return false end
+        if current == root then return true end
+        current = current.Parent
+    end
+    return false
+end
+
+local function fireMiniGameButton(button)
+    if typeof(firesignal) == "function" then
+        return pcall(firesignal, button.MouseButton1Click)
+    end
+    if typeof(getconnections) == "function" then
+        local fired = false
+        for _, connection in ipairs(getconnections(button.MouseButton1Click)) do
+            local ok = pcall(function() connection:Fire() end)
+            fired = fired or ok
+        end
+        return fired
+    end
+    return false
+end
+
+local function miniGameUpvalues(fn)
+    if typeof(getupvalues) ~= "function" then return {} end
+    local ok, values = pcall(getupvalues, fn)
+    return ok and type(values) == "table" and values or {}
+end
+
+-- Keep the official Play handler: it consumes the reply and starts runGame.
+-- Only its enter request is replaced with enter, active round ID, Extreme.
+local miniGameEntryHooks = setmetatable({}, {__mode = "k"})
+local function hookMiniGameExtremeEntry(playButton)
+    if not MiniGameRemote or typeof(getconnections) ~= "function"
+        or typeof(getconstants) ~= "function" or typeof(hookfunction) ~= "function" then
+        return false
+    end
+    for _, connection in ipairs(getconnections(playButton.MouseButton1Click)) do
+        if connection.Function then
+            for _, value in pairs(miniGameUpvalues(connection.Function)) do
+                if type(value) == "function" then
+                    if miniGameEntryHooks[value] then return true end
+                    local ok, constants = pcall(getconstants, value)
+                    local invokesRemote = false
+                    if ok and type(constants) == "table" then
+                        for _, constant in pairs(constants) do
+                            if constant == "InvokeServer" then invokesRemote = true end
+                        end
+                    end
+                    if invokesRemote then
+                        local originalCall
+                        local hooked, original = pcall(hookfunction, value, function(action, ...)
+                            if autoMiniGame and action == "enter" then
+                                local round = select(1, ...)
+                                local success, reply = pcall(function()
+                                    return MiniGameRemote:InvokeServer("enter", round, "Extreme")
+                                end)
+                                return success and reply or nil
+                            end
+                            return originalCall(action, ...)
+                        end)
+                        if hooked and type(original) == "function" then
+                            originalCall = original
+                            miniGameEntryHooks[value] = true
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
+-- The new game buttons close over their input function. That function owns
+-- the live context and simulator, and records normal input logs for finish.
+local function getRushMiniGameControl(button, mode)
+    if typeof(getconnections) ~= "function" then return nil end
+    for _, connection in ipairs(getconnections(button.MouseButton1Down)) do
+        if connection.Function then
+            for _, value in pairs(miniGameUpvalues(connection.Function)) do
+                if type(value) == "function" then
+                    local context, state
+                    for _, upvalue in pairs(miniGameUpvalues(value)) do
+                        if type(upvalue) == "table" then
+                            if type(upvalue.now) == "function" and type(upvalue.over) == "function" then
+                                context = upvalue
+                            elseif type(upvalue.tap) == "function" then
+                                if (mode == "Sort" and type(upvalue.order) == "table")
+                                    or (mode == "Lanes" and type(upvalue.notes) == "table") then
+                                    state = upvalue
+                                end
+                            end
+                        end
+                    end
+                    if context and state then
+                        return {button = button, mode = mode, context = context, state = state, action = value}
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local rushMiniGameControl = nil
+local function stepRushMiniGames(miniGameGui)
+    local button = miniGameGui:FindFirstChild("Crate1", true)
+    local mode = "Sort"
+    if not button then
+        button = miniGameGui:FindFirstChild("Lane1", true)
+        mode = "Lanes"
+    end
+    if not button then rushMiniGameControl = nil; return false end
+    if not button:IsA("GuiButton") then button = button:FindFirstChildWhichIsA("GuiButton", true) end
+    if not button or not isMiniGameVisible(button, miniGameGui) then return false end
+    if not rushMiniGameControl or rushMiniGameControl.button ~= button then
+        rushMiniGameControl = getRushMiniGameControl(button, mode)
+    end
+    local control = rushMiniGameControl
+    if not control then return true end
+    local context, state = control.context, control.state
+    if not context.live or context.over() then return true end
+    local now = context.now()
+    if type(now) ~= "number" or now < 0 then return true end
+
+    if mode == "Sort" then
+        local fish = state.cur
+        if fish and now >= fish.showAt and now < fish.showAt + fish.life then
+            for index, rarity in ipairs(state.order) do
+                if rarity == fish.r then
+                    pcall(control.action, index)
+                    break
+                end
+            end
+        end
+    else
+        -- Match the simulator's nearest-note rule, including crabs. A nearby
+        -- crab in the same lane must not be mistaken for the intended fish.
+        local nearest = {}
+        local good = tonumber(state.good) or 0
+        for index = state.nextIdx or 1, #state.notes do
+            local note = state.notes[index]
+            if note.t - now > good then break end
+            if not note.judged and math.abs(note.t - now) <= good then
+                local prior = nearest[note.lane]
+                if not prior or math.abs(note.t - now) < math.abs(prior.t - now) then
+                    nearest[note.lane] = note
+                end
+            end
+        end
+        for lane, note in pairs(nearest) do
+            if note.kind ~= "jelly" and now >= note.t then
+                pcall(control.action, lane)
+            end
+        end
+    end
+    return true
+end
+
+
 local function stepMiniGame()
     if not autoMiniGame then return end
 
@@ -1840,7 +2034,7 @@ local function stepMiniGame()
 
     -- 1. Auto-collect results / rewards
     local collectBtn = miniGameGui:FindFirstChild("Collect", true)
-    if collectBtn and collectBtn:IsA("GuiButton") and collectBtn.Visible then
+    if collectBtn and collectBtn:IsA("GuiButton") and isMiniGameVisible(collectBtn, miniGameGui) then
         if os.clock() - lastCollectClick >= 0.8 then
             lastCollectClick = os.clock()
             pcall(function()
@@ -1858,48 +2052,24 @@ local function stepMiniGame()
         return
     end
 
-    -- 2. Auto-enter invite on Extreme
+    -- 2. Enter the current invitation on Extreme. The official handler
+    -- consumes the server reply, so the round and its normal finish log start.
     local playBtn = miniGameGui:FindFirstChild("PlayButton", true)
-    if playBtn and playBtn:IsA("GuiButton") and playBtn.Visible then
-        local window = playBtn.Parent and playBtn.Parent.Parent
-        if window and window:IsA("GuiObject") and window.Visible then
-            if os.clock() - lastInviteAction >= 0.8 then
-                lastInviteAction = os.clock()
-                task.spawn(function()
-                    -- Force selection of DiffExtreme
-                    local diffExtreme = miniGameGui:FindFirstChild("DiffExtreme", true)
-                    if diffExtreme then
-                        pcall(function()
-                            if typeof(firesignal) == "function" then
-                                firesignal(diffExtreme.MouseButton1Click)
-                                firesignal(diffExtreme.Activated)
-                            end
-                            if typeof(getconnections) == "function" then
-                                for _, c in ipairs(getconnections(diffExtreme.MouseButton1Click)) do
-                                    pcall(function() c:Fire() end)
-                                end
-                            end
-                        end)
-                        task.wait(0.12)
-                    end
-
-                    -- Click PlayButton
-                    pcall(function()
-                        if typeof(firesignal) == "function" then
-                            firesignal(playBtn.MouseButton1Click)
-                            firesignal(playBtn.Activated)
-                        end
-                        if typeof(getconnections) == "function" then
-                            for _, c in ipairs(getconnections(playBtn.MouseButton1Click)) do
-                                pcall(function() c:Fire() end)
-                            end
-                        end
-                    end)
-                end)
+    if playBtn and playBtn:IsA("GuiButton") and isMiniGameVisible(playBtn, miniGameGui) then
+        if os.clock() - lastInviteAction >= 0.8 then
+            lastInviteAction = os.clock()
+            hookMiniGameExtremeEntry(playBtn)
+            local diffExtreme = miniGameGui:FindFirstChild("DiffExtreme", true)
+            if diffExtreme and diffExtreme:IsA("GuiButton") then
+                fireMiniGameButton(diffExtreme)
             end
-            return
+            fireMiniGameButton(playBtn)
         end
+        return
     end
+
+    -- School Rush lanes and Rarity Rush crates use their real input handlers.
+    if stepRushMiniGames(miniGameGui) then return end
 
     -- 3. Auto-reel: Stop needle in the green / gold for PERFECT!
     local needle, zone, reelBtn
@@ -2066,7 +2236,7 @@ end
 
 AutomationTab:Toggle({
     Title = "Auto Play Mini-Game",
-    Desc = "Auto enters on Extreme, solves Perfect reels, Fish Jump, and Bait Memory (zero mouse movement)",
+    Desc = "Auto enters Extreme and plays Perfect Reel, Fish Frenzy, Bait Memory, School Rush and Rarity Rush",
     Value = Config.AutoMiniGame,
     Callback = function(state)
         autoMiniGame = state
