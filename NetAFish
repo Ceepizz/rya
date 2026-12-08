@@ -331,6 +331,8 @@ local ReelInEvent = Remotes and Remotes:WaitForChild("ReelIn", 10)
 local TackleRemote = Remotes and Remotes:WaitForChild("Tackle", 10)
 local ContractsRemote = Remotes and Remotes:WaitForChild("Contracts", 10)
 local ContractPingEvent = Remotes and Remotes:WaitForChild("ContractPing", 10)
+local DailyChallengeRemote = Remotes and (Remotes:FindFirstChild("DailyChallenge") or Remotes:WaitForChild("DailyChallenge", 10))
+local DailyChallengePingEvent = Remotes and (Remotes:FindFirstChild("DailyChallengePing") or Remotes:WaitForChild("DailyChallengePing", 10))
 local HelperActionRemote = Remotes and Remotes:WaitForChild("HelperAction", 10)
 local SpearActionRemote = Remotes and Remotes:WaitForChild("SpearAction", 10)
 local BoatActionRemote = Remotes and Remotes:WaitForChild("BoatAction", 10)
@@ -906,6 +908,58 @@ if ContractPingEvent then
         end
     end)
 end
+
+-- Daily Challenge auto-claim
+local dailyChallengeState = nil
+local checkingDailyChallenge = false
+local lastDailyChallengeFetch = -math.huge
+local lastDailyChallengeClaim = -math.huge
+
+local function checkAndClaimDailyChallenge(state)
+    if type(state) == "table" then
+        dailyChallengeState = state
+        lastDailyChallengeFetch = os.clock()
+    end
+    if not DailyChallengeRemote or checkingDailyChallenge then return end
+    checkingDailyChallenge = true
+
+    pcall(function()
+        local now = os.clock()
+        -- Refresh periodically for missed events and the next daily reset.
+        if not dailyChallengeState or now - lastDailyChallengeFetch >= 10 then
+            lastDailyChallengeFetch = now
+            local current = DailyChallengeRemote:InvokeServer("state")
+            if type(current) ~= "table" then return end
+            dailyChallengeState = current
+        end
+
+        local current = dailyChallengeState
+        local done = tonumber(current.done) or 0
+        local total = tonumber(current.total) or 5
+        if current.locked or current.claimed or total <= 0 or done < total then return end
+        if now - lastDailyChallengeClaim < 5 then return end
+
+        lastDailyChallengeClaim = now
+        local reply = DailyChallengeRemote:InvokeServer("claim")
+        if type(reply) == "table" then
+            if type(reply.state) == "table" then dailyChallengeState = reply.state end
+            if reply.ok then dailyChallengeState.claimed = true end
+        end
+    end)
+
+    checkingDailyChallenge = false
+end
+
+if DailyChallengePingEvent then
+    DailyChallengePingEvent.OnClientEvent:Connect(function(state)
+        if type(state) == "table" then
+            task.spawn(checkAndClaimDailyChallenge, state)
+        end
+    end)
+end
+
+-- End Daily Challenge auto-claim
+
 
 -- ====================
 -- Progression & Upgrades
@@ -2435,6 +2489,7 @@ task.spawn(function()
         if autoClaimContracts then
             checkAndClaimContracts()
         end
+        checkAndClaimDailyChallenge()
         if autoBuyBlackMarket and (os.clock() - lastBlackMarketCheck >= 10) then
             lastBlackMarketCheck = os.clock()
             checkAndBuyBlackMarket()
@@ -2478,6 +2533,7 @@ end
 if autoClaimContracts then
     task.spawn(checkAndClaimContracts)
 end
+task.spawn(checkAndClaimDailyChallenge)
 if autoBuyBlackMarket then
     task.spawn(checkAndBuyBlackMarket)
 end
