@@ -6,7 +6,7 @@ end
 
 local scripts = {
     [1176784616] = "https://raw.githubusercontent.com/Ceepizz/rya/refs/heads/main/TowerDefense",
-    [123456789] = "https://example.com/other-game.lua",
+    [10771053183] = "https://raw.githubusercontent.com/Ceepizz/rya/refs/heads/main/NetAFish",
 }
 
 local url = scripts[game.GameId]
