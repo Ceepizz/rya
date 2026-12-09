@@ -37,13 +37,9 @@ local function loadConfig()
                 return HttpService:JSONDecode(content)
             end)
             if success and type(decoded) == "table" then
-                if decoded.AutoBuyFishingUpgrades ~= nil and decoded.AutoBuyUpgrades == nil then
-                    decoded.AutoBuyUpgrades = decoded.AutoBuyFishingUpgrades
-                end
-                for k, v in pairs(decoded) do
-                    if Config[k] ~= nil then
-                        Config[k] = v
-                    end
+                -- Restore the slider only; automation toggles always start off.
+                if type(decoded.ReelCapacityPercent) == "number" then
+                    Config.ReelCapacityPercent = decoded.ReelCapacityPercent
                 end
             end
         end
@@ -864,7 +860,7 @@ local todayChallengeClaimer = createReadyRewardClaimer(ChallengeRemote, "tiers",
 
 local readyGiftClaimer = createReadyRewardClaimer(RewardsRemote, "gifts", "claimGift",
     function(gift) return gift.ready == true end,
-    function() return true end)
+    function() return autoClaimContracts end)
 
 local function checkAndClaimTodayChallenge()
     todayChallengeClaimer.check()
@@ -965,7 +961,7 @@ end
 
 AutomationTab:Toggle({
     Title = "Auto Claim Contracts",
-    Desc = "Claims completed Quick, Medium and Long contracts, plus Today challenge tiers",
+    Desc = "Claims completed contracts, Today and Daily challenges, and timed gifts",
     Value = Config.AutoClaimContracts,
     Callback = function(state)
         autoClaimContracts = state
@@ -998,7 +994,7 @@ local function checkAndClaimDailyChallenge(state)
         dailyChallengeState = state
         lastDailyChallengeFetch = os.clock()
     end
-    if not DailyChallengeRemote or checkingDailyChallenge then return end
+    if not autoClaimContracts or not DailyChallengeRemote or checkingDailyChallenge then return end
     checkingDailyChallenge = true
 
     pcall(function()
@@ -2653,9 +2649,9 @@ task.spawn(function()
         end
         if autoClaimContracts then
             checkAndClaimContracts()
+            checkAndClaimDailyChallenge()
+            checkAndClaimReadyGifts()
         end
-        checkAndClaimDailyChallenge()
-        checkAndClaimReadyGifts()
         if autoBuyBlackMarket and (os.clock() - lastBlackMarketCheck >= 10) then
             lastBlackMarketCheck = os.clock()
             checkAndBuyBlackMarket()
@@ -2668,7 +2664,7 @@ task.spawn(function()
     end
 end)
 
--- Initial triggers for saved enabled configs
+-- Initial triggers for enabled configs
 if autoThrowNet then
     task.spawn(checkNetAndReel)
 end
@@ -2698,9 +2694,9 @@ if autoRebirth then
 end
 if autoClaimContracts then
     task.spawn(checkAndClaimContracts)
+    task.spawn(checkAndClaimDailyChallenge)
+    task.spawn(checkAndClaimReadyGifts)
 end
-task.spawn(checkAndClaimDailyChallenge)
-task.spawn(checkAndClaimReadyGifts)
 if autoBuyBlackMarket then
     task.spawn(checkAndBuyBlackMarket)
 end
