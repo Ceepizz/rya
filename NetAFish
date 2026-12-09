@@ -37,9 +37,13 @@ local function loadConfig()
                 return HttpService:JSONDecode(content)
             end)
             if success and type(decoded) == "table" then
-                -- Restore the slider only; automation toggles always start off.
-                if type(decoded.ReelCapacityPercent) == "number" then
-                    Config.ReelCapacityPercent = decoded.ReelCapacityPercent
+                if decoded.AutoBuyFishingUpgrades ~= nil and decoded.AutoBuyUpgrades == nil then
+                    decoded.AutoBuyUpgrades = decoded.AutoBuyFishingUpgrades
+                end
+                for k, v in pairs(decoded) do
+                    if Config[k] ~= nil and type(v) == type(Config[k]) then
+                        Config[k] = v
+                    end
                 end
             end
         end
@@ -2664,7 +2668,7 @@ task.spawn(function()
     end
 end)
 
--- Initial triggers for enabled configs
+-- Initial triggers for saved enabled configs
 if autoThrowNet then
     task.spawn(checkNetAndReel)
 end
