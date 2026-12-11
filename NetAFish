@@ -2405,7 +2405,7 @@ local function stepMiniGame(frameDelta)
                         end
                     end
 
-                    task.wait(0.2)
+                    task.wait(0.05)
 
                     for step = 1, #sequence do
                         if not miniGameGui or not miniGameGui.Enabled or not autoMiniGame then break end
@@ -2427,7 +2427,7 @@ local function stepMiniGame(frameDelta)
                                 end
                             end)
                         end
-                        task.wait(0.22)
+                        task.wait(0.05)
                     end
 
                     local startWait = os.clock()
@@ -2435,7 +2435,7 @@ local function stepMiniGame(frameDelta)
                         task.wait(0.05)
                     end
 
-                    task.wait(0.3)
+                    task.wait(0.1)
                     luresRunning = false
                 end)
             end
