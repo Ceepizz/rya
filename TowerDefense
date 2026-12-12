@@ -24,7 +24,6 @@ local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
 local LOBBY_PLACE_ID = 3260590327
 local LOADING_TIMEOUT = 60
 local LOBBY_LOADING_TIMEOUT = 60
-local ERROR_MONITOR_TIMEOUT = 12
 
 local IgnoredErrors = {
     "Unable to assign property Image. ContentId expected, got nil"
