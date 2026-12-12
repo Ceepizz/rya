@@ -17,21 +17,23 @@ local TeleportService = game:GetService("TeleportService")
 local GuiService = game:GetService("GuiService")
 local CoreGui = game:GetService("CoreGui")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local LogService = game:GetService("LogService")
 
 local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
 
 local LOBBY_PLACE_ID = 3260590327
 local LOADING_TIMEOUT = 100
 local LOBBY_LOADING_TIMEOUT = 60
+local ERROR_MONITOR_TIMEOUT = 12
+
+local IgnoredErrors = {
+    "Unable to assign property Image. ContentId expected, got nil"
+}
 
 local LoaderActive = true
 local ReconnectCheckRunning = false
 
-local SavedState = {
-    Difficulty = nil,
-    DisplayName = nil,
-    Mode = "survival"
-}
+local ErrorRecoveryTriggered = false
 
 local Executor = identifyexecutor and identifyexecutor()
 if Executor == "Solara" or Executor == "Xeno" then
@@ -51,71 +53,75 @@ local function IsInGame()
     return game.PlaceId ~= LOBBY_PLACE_ID
 end
 
-local function CacheState(rep)
-    if not rep then
-        return
+local function GetCurrentMode()
+    local state = ReplicatedStorage:FindFirstChild("State")
+    if not state then return nil end
+    local difficulty = state:FindFirstChild("Difficulty")
+    local mode = state:FindFirstChild("Mode")
+    if not difficulty or difficulty.Value == "" then return nil end
+    local current = difficulty.Value
+    local gameMode = mode and mode.Value
+    if gameMode == "Hardcore" then
+        current = current == "Hard" and "Voidcore" or "Hardcore"
+    elseif gameMode == "DuckEvent" then
+        if current == "Easy" then
+            current = "DuckyEasy"
+        elseif current == "Hard" then
+            current = "DuckyHard"
+        end
+    end
+    return current
+end
+
+local function Normalize(value)
+    return tostring(value or ""):lower():gsub("[%s_%-]", "")
+end
+
+local function BuildMatchmakingPayload(difficulty)
+    local folder = ReplicatedStorage.Client.Interfaces.Lobby.Components.NewMatchmaking
+    local model = require(folder.MatchmakingModel)
+    local query = Normalize(difficulty)
+
+    if query == "trial" then
+        return {mode = "Trials", count = 1}
     end
 
-    local difficulty =
-        rep:GetAttribute("Difficulty")
-
-    local displayName =
-        rep:GetAttribute("DifficultyDisplayName")
-
-    if difficulty ~= nil then
-        SavedState.Difficulty =
-            tostring(difficulty)
+    for _, group in pairs(model.MODE_GROUPS) do
+        for _, entry in ipairs(group) do
+            local queue = entry.queue or {}
+            if Normalize(entry.id) == query
+                or Normalize(entry.title) == query
+                or Normalize(entry.tag) == query
+                or Normalize(queue.difficulty) == query
+                or Normalize(queue.mode) == query then
+                return {
+                    mode = queue.mode,
+                    difficulty = queue.difficulty,
+                    night = queue.night,
+                    count = 1
+                }
+            end
+        end
     end
-
-    if displayName ~= nil then
-        SavedState.DisplayName =
-            tostring(displayName)
-    end
-
-    if tostring(SavedState.DisplayName or ""):lower() == "hardcore" then
-        SavedState.Mode = "hardcore"
-    else
-        SavedState.Mode = "survival"
-    end
+    return nil
 end
 
 local function Matchmake()
-    if not IsInGame() then
-        return false
-    end
-
-    local rep = GetRep()
-
-    if rep then
-        CacheState(rep)
-    end
-
-    if not SavedState.Difficulty then
-        return false
-    end
-
-    local remote =
-        ReplicatedStorage:FindFirstChild("RemoteFunction")
-
-    if not remote then
-        return false
-    end
-
-    return pcall(function()
-        remote:InvokeServer(
-            "Multiplayer",
-            "v2:start",
-            {
-                difficulty = SavedState.Difficulty,
-                mode = SavedState.Mode,
-                count = 1
-            }
+    if not IsInGame() then return false end
+    local ok, result = pcall(function()
+        local current = GetCurrentMode()
+        if not current then return false end
+        local payload = BuildMatchmakingPayload(current)
+        if not payload then return false end
+        return ReplicatedStorage.RemoteFunction:InvokeServer(
+            "Multiplayer", "v2:start", payload
         )
     end)
+    return ok and result ~= false
 end
 
 local function Reconnect()
-    if not LoaderActive or ReconnectCheckRunning then
+    if not LoaderActive or ReconnectCheckRunning or ErrorRecoveryTriggered then
         return
     end
 
@@ -124,7 +130,7 @@ local function Reconnect()
     task.spawn(function()
         task.wait(2)
 
-        if LoaderActive then
+        if LoaderActive and not ErrorRecoveryTriggered then
             pcall(function()
                 TeleportService:TeleportReconnect()
             end)
@@ -181,6 +187,7 @@ local function IsLoading()
         LocalPlayer:GetAttribute("Loading") == true
         or LocalPlayer:GetAttribute("Teleporting") == true
         or (content and content.Visible == true)
+        or false
 end
 
 if game.PlaceId == LOBBY_PLACE_ID then
@@ -228,6 +235,7 @@ if game.PlaceId ~= LOBBY_PLACE_ID then
         local lastAttemptAt = -math.huge
 
         while game.PlaceId ~= LOBBY_PLACE_ID do
+            if ErrorRecoveryTriggered then break end
             local currentRep = GetRep()
             local gameOver = currentRep and currentRep:GetAttribute("GameOver") == true
 
@@ -251,7 +259,7 @@ if game.PlaceId ~= LOBBY_PLACE_ID then
                     task.wait(2)
 
                     local latestRep = GetRep()
-                    if game.PlaceId ~= LOBBY_PLACE_ID
+                    if not ErrorRecoveryTriggered and game.PlaceId ~= LOBBY_PLACE_ID
                         and latestRep and latestRep:GetAttribute("GameOver") == true
                         and not IsLoading() then
                         pcall(function()
@@ -269,9 +277,55 @@ if game.PlaceId ~= LOBBY_PLACE_ID then
     end)
 end
 
-local ok, err = pcall(function()
-    loadstring(game:HttpGet(MAIN_URL))()
+-- Startup error recovery
+local ExecutedAt = os.clock()
+
+local function IsIgnoredError(message)
+    message = tostring(message):lower()
+    for _, pattern in ipairs(IgnoredErrors) do
+        if message:find(pattern:lower(), 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+local function HandleStartupError(message)
+    if ErrorRecoveryTriggered or os.clock() - ExecutedAt > ERROR_MONITOR_TIMEOUT then
+        return
+    end
+    if IsIgnoredError(message) then return end
+    ErrorRecoveryTriggered = true
+    task.spawn(function()
+        if IsInGame() then
+            Matchmake()
+        else
+            pcall(function()
+                TeleportService:Teleport(LOBBY_PLACE_ID, LocalPlayer)
+            end)
+        end
+    end)
+end
+
+local LogConnection = LogService.MessageOut:Connect(function(message, messageType)
+    if messageType == Enum.MessageType.MessageError then
+        HandleStartupError(message)
+    end
 end)
+
+task.delay(ERROR_MONITOR_TIMEOUT, function()
+    LogConnection:Disconnect()
+end)
+
+local ok, err = pcall(function()
+    local source = game:HttpGet(MAIN_URL)
+    local run = assert(loadstring(source))
+    run()
+end)
+
+if not ok then
+    HandleStartupError(err)
+end
 
 LoaderActive = false
 
@@ -285,6 +339,3 @@ end
 
 ReconnectCheckRunning = false
 
-if not ok then
-    warn(err)
-end
