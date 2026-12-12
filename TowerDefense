@@ -17,7 +17,6 @@ local TeleportService = game:GetService("TeleportService")
 local GuiService = game:GetService("GuiService")
 local CoreGui = game:GetService("CoreGui")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local LogService = game:GetService("LogService")
 
 local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
 
@@ -25,14 +24,8 @@ local LOBBY_PLACE_ID = 3260590327
 local LOADING_TIMEOUT = 60
 local LOBBY_LOADING_TIMEOUT = 60
 
-local IgnoredErrors = {
-    "Unable to assign property Image. ContentId expected, got nil"
-}
-
 local LoaderActive = true
 local ReconnectCheckRunning = false
-
-local ErrorRecoveryTriggered = false
 
 local Executor = identifyexecutor and identifyexecutor()
 if Executor == "Solara" or Executor == "Xeno" then
@@ -120,7 +113,7 @@ local function Matchmake()
 end
 
 local function Reconnect()
-    if not LoaderActive or ReconnectCheckRunning or ErrorRecoveryTriggered then
+    if not LoaderActive or ReconnectCheckRunning then
         return
     end
 
@@ -129,7 +122,7 @@ local function Reconnect()
     task.spawn(function()
         task.wait(2)
 
-        if LoaderActive and not ErrorRecoveryTriggered then
+        if LoaderActive then
             pcall(function()
                 TeleportService:TeleportReconnect()
             end)
@@ -234,7 +227,6 @@ if game.PlaceId ~= LOBBY_PLACE_ID then
         local lastAttemptAt = -math.huge
 
         while game.PlaceId ~= LOBBY_PLACE_ID do
-            if ErrorRecoveryTriggered then break end
             local currentRep = GetRep()
             local gameOver = currentRep and currentRep:GetAttribute("GameOver") == true
 
@@ -258,7 +250,7 @@ if game.PlaceId ~= LOBBY_PLACE_ID then
                     task.wait(2)
 
                     local latestRep = GetRep()
-                    if not ErrorRecoveryTriggered and game.PlaceId ~= LOBBY_PLACE_ID
+                    if game.PlaceId ~= LOBBY_PLACE_ID
                         and latestRep and latestRep:GetAttribute("GameOver") == true
                         and not IsLoading() then
                         pcall(function()
@@ -276,46 +268,6 @@ if game.PlaceId ~= LOBBY_PLACE_ID then
     end)
 end
 
--- Startup error recovery
-local ExecutedAt = os.clock()
-
-local function IsIgnoredError(message)
-    message = tostring(message):lower()
-    for _, pattern in ipairs(IgnoredErrors) do
-        if message:find(pattern:lower(), 1, true) then
-            return true
-        end
-    end
-    return false
-end
-
-local function HandleStartupError(message)
-    if ErrorRecoveryTriggered or os.clock() - ExecutedAt > ERROR_MONITOR_TIMEOUT then
-        return
-    end
-    if IsIgnoredError(message) then return end
-    ErrorRecoveryTriggered = true
-    task.spawn(function()
-        if IsInGame() then
-            Matchmake()
-        else
-            pcall(function()
-                TeleportService:Teleport(LOBBY_PLACE_ID, LocalPlayer)
-            end)
-        end
-    end)
-end
-
-local LogConnection = LogService.MessageOut:Connect(function(message, messageType)
-    if messageType == Enum.MessageType.MessageError then
-        HandleStartupError(message)
-    end
-end)
-
-task.delay(ERROR_MONITOR_TIMEOUT, function()
-    LogConnection:Disconnect()
-end)
-
 local ok, err = pcall(function()
     local source = game:HttpGet(MAIN_URL)
     local run = assert(loadstring(source))
@@ -323,7 +275,7 @@ local ok, err = pcall(function()
 end)
 
 if not ok then
-    HandleStartupError(err)
+    warn("[Loader] Main script failed: " .. tostring(err))
 end
 
 LoaderActive = false
