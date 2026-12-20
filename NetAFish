@@ -1757,10 +1757,8 @@ do
     end
 
     local function getBossAimPosition(boss, origin)
-        local start = tonumber(workspace:GetAttribute(boss.Stem .. "Start"))
-            or workspace:GetServerTimeNow()
-        local ok, center = pcall(boss.Position, workspace:GetServerTimeNow() - start)
-        if not ok or typeof(center) ~= "Vector3" then return nil end
+        local range = tonumber(boss.Config.Range)
+        if not origin or not range or range <= 0 then return nil end
 
         local body = boss.Body
         if not body or not body:IsDescendantOf(workspace) then
@@ -1768,29 +1766,51 @@ do
             body = folder and folder:FindFirstChild(boss.VisualName)
             boss.Body = body
         end
+        -- Wait for the real boss visual instead of firing at an unverified point.
+        if not body then return nil end
 
-        local nearest, nearestDistance = nil, math.huge
+        local nearestAim, nearestDistance = nil, math.huge
         local function consider(part)
-            if not part:IsA("BasePart") then return end
-            local success, point = pcall(function()
+            if not part:IsA("BasePart") or not part.CanQuery then return end
+            local params = RaycastParams.new()
+            params.FilterType = Enum.RaycastFilterType.Include
+            params.FilterDescendantsInstances = { part }
+            params.RespectCanCollide = false
+
+            local candidates = { part.Position }
+            local ok, surface = pcall(function()
                 return part:GetClosestPointOnSurface(origin)
             end)
-            if success and typeof(point) == "Vector3" then
-                local distance = (point - origin).Magnitude
-                if distance < nearestDistance then
-                    nearest, nearestDistance = point, distance
+            if ok and typeof(surface) == "Vector3" then
+                table.insert(candidates, surface)
+                table.insert(candidates, surface:Lerp(part.Position, 0.5))
+            end
+
+            for _, target in ipairs(candidates) do
+                local delta = target - origin
+                if delta.Magnitude > 0.001 then
+                    local direction = delta.Unit
+                    -- The collision-surface estimate is only a search direction.
+                    -- Require a real mesh ray hit before selecting this shot.
+                    local hit = workspace:Raycast(origin, direction * range, params)
+                    if hit and hit.Instance == part then
+                        local padding = math.min(2, range - hit.Distance - 0.05)
+                        if padding >= 0.1 and hit.Distance < nearestDistance then
+                            nearestDistance = hit.Distance
+                            -- End the shot past the entry surface, within gun range.
+                            nearestAim = hit.Position + direction * padding
+                        end
+                    end
                 end
             end
         end
-        if body then
-            if body:IsA("BasePart") then
-                consider(body)
-            elseif body:IsA("Model") then
-                for _, part in ipairs(body:GetDescendants()) do consider(part) end
-            end
+
+        if body:IsA("BasePart") then
+            consider(body)
+        elseif body:IsA("Model") then
+            for _, part in ipairs(body:GetDescendants()) do consider(part) end
         end
-        -- A missing visual must not make range uncheckable outside turret mode.
-        return nearest or center
+        return nearestAim
     end
 
     local function chooseBoss(now)
@@ -2781,3 +2801,4 @@ end
 if autoMiniGame then
     startMiniGameAutomation()
 end
+
