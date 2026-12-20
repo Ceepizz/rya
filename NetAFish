@@ -144,57 +144,131 @@ task.spawn(function()
     end)
 end)
 
--- 3. Background Crate & Boss End Popup Suppressor + Fallback
-task.spawn(function()
-    local remotes = ReplicatedStorage:WaitForChild("Remotes", 15)
-    if remotes and typeof(getconnections) == "function" and typeof(hookfunction) == "function" then
-        local function hookRemoteAction(remoteName, matchFn)
-            local remote = remotes:FindFirstChild(remoteName) or remotes:WaitForChild(remoteName, 5)
-            if not remote then return end
-            pcall(function()
-                for _, conn in ipairs(getconnections(remote.OnClientEvent)) do
-                    if conn.Function then
-                        local old
-                        old = hookfunction(conn.Function, function(arg1, ...)
-                            if matchFn(arg1) then
-                                return
-                            end
-                            return old(arg1, ...)
-                        end)
-                    end
-                end
-            end)
-        end
+-- 3. Adaptive reward popup handling
+-- Reward/end screens are discovered by role, not by boss names.
+local function startAdaptiveRewardPopups(playerGui)
+    local running = true
+    local watched = setmetatable({}, { __mode = "k" })
 
-        hookRemoteAction("PetEvent",      function(a) return a == "opened" end) -- CrateOpenUI
-        hookRemoteAction("MegEvent",      function(a) return a == "loot"   end) -- MegEndUI
-        hookRemoteAction("BloopEvent",    function(a) return a == "loot"   end) -- BloopEndUI
-        hookRemoteAction("BloodmawEvent", function(a) return a == "loot"   end) -- BloodmawEndUI
-        hookRemoteAction("PirateEvent",   function(a) return a == "end"    end) -- PirateEndUI
-        hookRemoteAction("HarvestPing",   function(a) return type(a) == "table" and a.kind == "bossGot" end) -- GobblerRewardUI
-        hookRemoteAction("MothershipEvent", function(a)
-            if a == "loot" then
-                local mothershipEvent = remotes:FindFirstChild("MothershipEvent")
-                if mothershipEvent then
-                    pcall(function() mothershipEvent:FireServer("closed") end)
-                end
-                return true
-            end
-            return false
-        end) -- MothershipEndUI; preserve board/stats/turret events
-        hookRemoteAction("BossEvent", function(a)
-            if a == "loot" or a == "board" then
-                local bossEvent = remotes:FindFirstChild("BossEvent")
-                if bossEvent then
-                    pcall(function() bossEvent:FireServer("closed") end)
-                end
-                return true
-            end
-            return false
-        end) -- KrakenLootUI
+    local function isRewardScreen(ui)
+        if not ui:IsA("ScreenGui") then return false end
+        local name = ui.Name:lower()
+        return name:match("rewardui$") ~= nil
+            or name:match("endui$") ~= nil
+            or name:match("lootui$") ~= nil
     end
 
-    -- Auto-click RebirthUnlocksUI ("AWESOME!") & fallback for any already-open popup
+    local function findClaim(ui)
+        for _, object in ipairs(ui:GetDescendants()) do
+            if object:IsA("GuiButton") and object.Visible then
+                local name = object.Name:lower()
+                local text = object:IsA("TextButton") and object.Text:upper():gsub("[^%a]", "") or ""
+                if name:match("claim$") or name:match("endok$")
+                    or text == "CLAIM" or text == "COLLECT" or text == "AWESOME"
+                    or text == "OK" or text == "CONTINUE" then
+                    return object
+                end
+            end
+        end
+    end
+
+    local function connectedSignal(button)
+        if typeof(getconnections) == "function" then
+            for _, signal in ipairs({button.MouseButton1Click, button.Activated}) do
+                local ok, connections = pcall(getconnections, signal)
+                if ok then
+                    for _, connection in ipairs(connections) do
+                        if connection.Enabled ~= false and connection.Function then return signal end
+                    end
+                end
+            end
+            return nil -- The button can exist before its callback is connected.
+        end
+        return button.MouseButton1Click
+    end
+
+    local function dismiss(ui, state)
+        if state.Busy or not running or not ui.Enabled then return end
+        if typeof(firesignal) ~= "function" then return end
+        state.Busy = true
+        state.Hidden = true
+        ui.Enabled = false
+        task.spawn(function()
+            local deadline = os.clock() + 8
+            local clicked = false
+            while running and ui.Parent == playerGui and os.clock() < deadline do
+                local button = findClaim(ui)
+                local signal = button and connectedSignal(button)
+                if signal then
+                    local ok = pcall(firesignal, signal)
+                    if ok then
+                        clicked = true
+                        -- Let the game's handler restore camera/input and send acknowledgements.
+                        task.wait(0.6)
+                        break
+                    end
+                end
+                task.wait(0.05)
+            end
+            state.Hidden = false
+            if ui.Parent == playerGui then
+                -- Unknown or changed handlers must not leave an invisible modal behind.
+                ui.Enabled = true
+                if running then
+                    warn("[NetAFish] Reward popup needs manual dismissal: " .. ui.Name
+                        .. (clicked and " (claim handler kept it open)" or " (no ready claim button)"))
+                end
+            end
+            state.Busy = false
+        end)
+    end
+
+    local function watch(ui)
+        if not isRewardScreen(ui) or watched[ui] then return end
+        local state = {}
+        watched[ui] = state
+        state.Connection = ui:GetPropertyChangedSignal("Enabled"):Connect(function()
+            if ui.Enabled and not state.Busy then task.defer(dismiss, ui, state) end
+        end)
+        task.defer(dismiss, ui, state)
+    end
+
+    local added = playerGui.ChildAdded:Connect(watch)
+    for _, ui in ipairs(playerGui:GetChildren()) do watch(ui) end
+    return function()
+        running = false
+        added:Disconnect()
+        for ui, state in pairs(watched) do
+            state.Connection:Disconnect()
+            if state.Hidden and ui.Parent == playerGui then ui.Enabled = true end
+        end
+    end
+end
+
+local popupEnvironment = getgenv()
+if type(popupEnvironment.NetAFishRewardPopupCleanup) == "function" then
+    popupEnvironment.NetAFishRewardPopupCleanup()
+end
+popupEnvironment.NetAFishRewardPopupCleanup = startAdaptiveRewardPopups(LocalPlayer:WaitForChild("PlayerGui"))
+
+
+-- Existing non-boss crate and rebirth handling.
+task.spawn(function()
+    local remotes = ReplicatedStorage:WaitForChild("Remotes", 15)
+    local pet = remotes and remotes:FindFirstChild("PetEvent")
+    if pet and typeof(getconnections) == "function" and typeof(hookfunction) == "function" then
+        for _, connection in ipairs(getconnections(pet.OnClientEvent)) do
+            if connection.Function then
+                pcall(function()
+                    local old
+                    old = hookfunction(connection.Function, function(action, ...)
+                        if action == "opened" then return end
+                        return old(action, ...)
+                    end)
+                end)
+            end
+        end
+    end
     local playerGui = LocalPlayer:WaitForChild("PlayerGui", 10)
     if playerGui and typeof(firesignal) == "function" then
         local function dismissRebirthUnlocks(ui)
@@ -222,52 +296,11 @@ task.spawn(function()
             dismissRebirthUnlocks(existingRebirth)
         end
 
-        local openButtons = {
-            CrateOpenUI     = "Button",
-            MegEndUI        = "MegClaim",
-            BloopEndUI      = "BloopClaim",
-            BloodmawEndUI   = "BloodmawClaim",
-            PirateEndUI     = "PirateEndOK",
-            GobblerRewardUI = "GobblerClaim",
-            MothershipEndUI = "MothershipClaim",
-        }
-        for uiName, btnName in pairs(openButtons) do
-            local ui = playerGui:FindFirstChild(uiName)
-            local btn = ui and ui:FindFirstChild(btnName, true)
-            if btn then
-                pcall(firesignal, btn.MouseButton1Click)
-            end
-        end
+
+        local crate = playerGui:FindFirstChild("CrateOpenUI")
+        local close = crate and crate:FindFirstChild("Button", true)
+        if close and close:IsA("GuiButton") then pcall(firesignal, close.MouseButton1Click) end
     end
-end)
-
--- Scout Saucer reward popup suppression (preserve the Xeno reward event).
-task.spawn(function()
-    local playerGui = LocalPlayer:WaitForChild("PlayerGui")
-
-    local function dismissSaucer(ui)
-        if ui.Name ~= "SaucerRewardUI" or not ui:IsA("ScreenGui") then return end
-        ui.Enabled = false
-
-        task.defer(function()
-            local deadline = os.clock() + 5
-            while ui.Parent and os.clock() < deadline do
-                local button = ui:FindFirstChild("SaucerClaim", true)
-                if button and not button:IsA("GuiButton") then
-                    button = button:FindFirstChildWhichIsA("GuiButton", true)
-                end
-                if button and typeof(firesignal) == "function" then
-                    pcall(firesignal, button.MouseButton1Click)
-                end
-                task.wait(0.05)
-            end
-            if ui.Parent then ui:Destroy() end
-        end)
-    end
-
-    playerGui.ChildAdded:Connect(dismissSaucer)
-    local existing = playerGui:FindFirstChild("SaucerRewardUI")
-    if existing then dismissSaucer(existing) end
 end)
 
 local reconnecting = false
@@ -342,8 +375,6 @@ local BoatActionRemote = Remotes and Remotes:WaitForChild("BoatAction", 10)
 local BlackMarketRemote = Remotes and (Remotes:FindFirstChild("BlackMarket") or Remotes:WaitForChild("BlackMarket", 10))
 local RetentionRemote = Remotes and (Remotes:FindFirstChild("Retention") or Remotes:WaitForChild("Retention", 10))
 local RetentionPingEvent = Remotes and (Remotes:FindFirstChild("RetentionPing") or Remotes:WaitForChild("RetentionPing", 10))
-local MegEvent = Remotes and (Remotes:FindFirstChild("MegEvent") or Remotes:WaitForChild("MegEvent", 10))
-local BloopEvent = Remotes and (Remotes:FindFirstChild("BloopEvent") or Remotes:WaitForChild("BloopEvent", 10))
 local MiniGameRemote = Remotes and (Remotes:FindFirstChild("MiniGame") or Remotes:WaitForChild("MiniGame", 10))
 local MiniGamePingEvent = Remotes and (Remotes:FindFirstChild("MiniGamePing") or Remotes:WaitForChild("MiniGamePing", 10))
 local FishingShared = require(ReplicatedStorage:WaitForChild("FishingShared", 10))
@@ -1586,262 +1617,128 @@ local autoShootBoss = Config.AutoShootBoss
 local savedFishingCF = nil
 local lastEnterAttempt = 0
 
-local function getMySpearPrompt()
-    local lp = LocalPlayer
-    local bases = workspace:FindFirstChild("Map") and workspace.Map:FindFirstChild("Bases")
-    if not bases then return nil, nil end
+-- Discover turret bosses through the shared Event/Active/Pos protocol.
+local bossRegistry = {}
+local lastBossScan = -math.huge
+local engagedBoss
 
-    for _, base in ipairs(bases:GetChildren()) do
-        local owner = base:GetAttribute("Owner") or base:GetAttribute("UserId") or base:GetAttribute("Player")
-        if owner == lp.UserId or owner == lp.Name then
-            local sg = base:FindFirstChild("SpearGun")
-            local promptPart = sg and sg:FindFirstChild("PromptPart")
-            local prompt = promptPart and promptPart:FindFirstChildWhichIsA("ProximityPrompt")
-            return prompt, promptPart
+local function findBossConfig(stem)
+    local exact = FishingShared[stem]
+    if type(exact) == "table" and type(exact.NeedRebirth) == "number" then return exact end
+    local candidate
+    for key, value in pairs(FishingShared) do
+        if type(key) == "string" and type(value) == "table"
+            and key:sub(1, #stem):lower() == stem:lower()
+            and type(value.NeedRebirth) == "number" and type(value.Cooldown) == "number" then
+            if candidate then return nil end -- Ambiguous aliases require explicit game metadata.
+            candidate = value
         end
     end
-
-    for _, base in ipairs(bases:GetChildren()) do
-        for _, d in ipairs(base:GetDescendants()) do
-            if d:IsA("TextLabel") and d.Text:find(lp.Name) then
-                local sg = base:FindFirstChild("SpearGun")
-                local promptPart = sg and sg:FindFirstChild("PromptPart")
-                local prompt = promptPart and promptPart:FindFirstChildWhichIsA("ProximityPrompt")
-                return prompt, promptPart
-            end
-        end
-    end
-    return nil, nil
+    return candidate
 end
 
--- Match the current MothershipClient eligibility checks.
-local function isMothershipActive()
-    local mothership = FishingShared and FishingShared.Mothership
-    if not mothership or workspace:GetAttribute("MothershipActive") ~= true then
+local function refreshBossRegistry()
+    if os.clock() - lastBossScan < 5 then return end
+    lastBossScan = os.clock()
+    local found = {}
+    local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+    if not remotes then return end
+    for _, remote in ipairs(remotes:GetChildren()) do
+        local stem = remote.Name:match("^(.+)Event$")
+        local position = stem and FishingShared[stem .. "Pos"]
+        local config = stem and findBossConfig(stem)
+        if remote:IsA("RemoteEvent") and stem and config and type(position) == "function"
+            and type(workspace:GetAttribute(stem .. "Active")) == "boolean" then
+            table.insert(found, { Stem = stem, Remote = remote, Config = config, Position = position })
+        end
+    end
+    table.sort(found, function(a, b) return a.Stem < b.Stem end)
+    bossRegistry = found
+end
+
+local function bossEligible(boss)
+    if not boss or not boss.Remote.Parent or workspace:GetAttribute(boss.Stem .. "Active") ~= true then
         return false
     end
-    local tutStep = LocalPlayer:GetAttribute("TutStep")
-    if tutStep == nil or (type(tutStep) == "number" and tutStep < 10) then
-        return false
+    local tutorial = tonumber(LocalPlayer:GetAttribute("TutStep"))
+    local rebirths = tonumber(LocalPlayer:GetAttribute("Rebirths")) or 0
+    return tutorial ~= nil and tutorial >= 10 and rebirths >= boss.Config.NeedRebirth
+end
+
+local function getActiveBoss()
+    refreshBossRegistry()
+    if bossEligible(engagedBoss) then return engagedBoss end
+    for _, boss in ipairs(bossRegistry) do
+        if bossEligible(boss) then return boss end
     end
-    return (tonumber(LocalPlayer:GetAttribute("Rebirths")) or 0) >= (mothership.NeedRebirth or 4)
 end
 
 local function isAnyBossActive()
-    return workspace:GetAttribute("MegActive") == true
-        or workspace:GetAttribute("BloopActive") == true
-        or workspace:GetAttribute("BloodmawActive") == true
-        or isMothershipActive()
+    return getActiveBoss() ~= nil
 end
 
 local function enterTurretMode()
-    local char = LocalPlayer.Character
-    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local boss = getActiveBoss()
+    if not boss then return end
+    local character = LocalPlayer.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
     if root and not savedFishingCF and LocalPlayer:GetAttribute("TurretMode") ~= true then
         savedFishingCF = root.CFrame
     end
-
-    local remotes = ReplicatedStorage:FindFirstChild("Remotes")
-    local megEvent = remotes and remotes:FindFirstChild("MegEvent") or MegEvent
-    local bloopEvent = remotes and remotes:FindFirstChild("BloopEvent") or BloopEvent
-    local bloodmawEvent = remotes and remotes:FindFirstChild("BloodmawEvent")
-    local mothershipEvent = remotes and remotes:FindFirstChild("MothershipEvent")
-
-    -- 1. Direct server remotes (instant entry)
-    if workspace:GetAttribute("MegActive") == true and megEvent then
-        pcall(function() megEvent:FireServer("enter") end)
-    elseif workspace:GetAttribute("BloopActive") == true and bloopEvent then
-        pcall(function() bloopEvent:FireServer("enter") end)
-    elseif workspace:GetAttribute("BloodmawActive") == true and bloodmawEvent then
-        pcall(function() bloodmawEvent:FireServer("enter") end)
-    elseif isMothershipActive() and mothershipEvent then
-        pcall(function() mothershipEvent:FireServer("enter") end)
-    end
-
-    -- 2. On-screen TurretGo button fallback
-    local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
-    for _, guiName in ipairs({"MegDockUI", "BloopDockUI", "BloodmawDockUI", "FishingUI"}) do
-        local gui = playerGui and playerGui:FindFirstChild(guiName)
-        if gui then
-            local turretBtn = gui:FindFirstChild("TurretGo", true)
-            if turretBtn and turretBtn:IsA("GuiButton") and turretBtn.Visible then
-                if typeof(firesignal) == "function" then
-                    pcall(firesignal, turretBtn.MouseButton1Click)
-                end
-            end
-        end
-    end
-
-    -- 3. SpearGun prompt fallback
-    local prompt, promptPart = getMySpearPrompt()
-    if prompt and promptPart and LocalPlayer:GetAttribute("TurretMode") ~= true then
-        if root then
-            root.CFrame = promptPart.CFrame + Vector3.new(0, 1.5, 0)
-            task.wait(0.08)
-
-            if typeof(fireproximityprompt) == "function" then
-                pcall(fireproximityprompt, prompt)
-            end
-            local vim = game:GetService("VirtualInputManager")
-            if vim then
-                vim:SendKeyEvent(true, Enum.KeyCode.E, false, game)
-                task.delay(0.2, function()
-                    pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.E, false, game) end)
-                end)
-            end
-        end
-    end
+    engagedBoss = boss
+    pcall(function() boss.Remote:FireServer("enter") end)
 end
 
-local function getBossAimPosition()
-    if workspace:GetAttribute("MegActive") == true then
-        local megFolder = workspace:FindFirstChild("MegalodonLocal")
-        if megFolder then
-            local megMesh = megFolder:FindFirstChild("Megalodon")
-            if megMesh and megMesh:IsA("BasePart") then
-                return megMesh.Position
-            end
-            for _, part in ipairs(megFolder:GetDescendants()) do
-                if part:IsA("BasePart") and not part.Name:find("Range") then
-                    return part.Position
-                end
-            end
-        end
-        if FishingShared and FishingShared.MegPos then
-            local start = workspace:GetAttribute("MegStart") or workspace:GetServerTimeNow()
-            return FishingShared.MegPos(workspace:GetServerTimeNow() - start)
-        end
-    end
-
-    if workspace:GetAttribute("BloopActive") == true then
-        local bloopFolder = workspace:FindFirstChild("BloopLocal")
-        if bloopFolder then
-            local bloopMesh = bloopFolder:FindFirstChild("Bloop")
-            if bloopMesh and bloopMesh:IsA("BasePart") then
-                return bloopMesh.Position
-            end
-            for _, part in ipairs(bloopFolder:GetDescendants()) do
-                if part:IsA("BasePart") and not part.Name:find("Range") then
-                    return part.Position
-                end
-            end
-        end
-        if FishingShared and FishingShared.BloopPos then
-            local start = workspace:GetAttribute("BloopStart") or workspace:GetServerTimeNow()
-            return FishingShared.BloopPos(workspace:GetServerTimeNow() - start)
-        end
-    end
-
-    if workspace:GetAttribute("BloodmawActive") == true then
-        local bmFolder = workspace:FindFirstChild("BloodmawLocal")
-        if bmFolder then
-            local bmMesh = bmFolder:FindFirstChild("Bloodmaw")
-            if bmMesh and bmMesh:IsA("BasePart") then
-                return bmMesh.Position
-            end
-            for _, part in ipairs(bmFolder:GetDescendants()) do
-                if part:IsA("BasePart") and not part.Name:find("Range") then
-                    return part.Position
-                end
-            end
-        end
-        if FishingShared and FishingShared.BloodmawPos then
-            local start = workspace:GetAttribute("BloodmawStart") or workspace:GetServerTimeNow()
-            return FishingShared.BloodmawPos(workspace:GetServerTimeNow() - start)
-        end
-    end
-
-    if isMothershipActive() and type(FishingShared.MothershipPos) == "function" then
-        local now = workspace:GetServerTimeNow()
-        local start = workspace:GetAttribute("MothershipStart") or now
-        local ok, position = pcall(FishingShared.MothershipPos, now - start)
-        if ok and typeof(position) == "Vector3" then
-            return position
-        end
-    end
-
-    return nil
+local function getBossAimPosition(boss)
+    if not boss then return nil end
+    local start = tonumber(workspace:GetAttribute(boss.Stem .. "Start"))
+        or workspace:GetServerTimeNow()
+    local ok, position = pcall(boss.Position, workspace:GetServerTimeNow() - start)
+    if ok and typeof(position) == "Vector3" then return position end
 end
 
 task.spawn(function()
     while true do
-        local bossActive = isAnyBossActive()
+        local boss = getActiveBoss()
         local inTurret = LocalPlayer:GetAttribute("TurretMode") == true
-
-        if autoShootBoss and bossActive then
-            if not inTurret then
+        if autoShootBoss and boss then
+            if engagedBoss and engagedBoss.Remote ~= boss.Remote and inTurret then
+                pcall(function() engagedBoss.Remote:FireServer("leave") end)
+                task.wait(0.3)
+            elseif not inTurret then
                 if os.clock() - lastEnterAttempt >= 1.5 then
                     lastEnterAttempt = os.clock()
                     enterTurretMode()
                 end
                 task.wait(0.2)
             else
-                local aimPos = getBossAimPosition()
-                -- Do not use an arbitrary camera target for the airborne boss.
-                if not aimPos and not isMothershipActive() then
-                    local cam = workspace.CurrentCamera
-                    aimPos = cam and (cam.CFrame.Position + cam.CFrame.LookVector * 120) or Vector3.new(0, -5, 0)
-                end
-
-                pcall(function()
-                    if not aimPos then return end
-                    local remotes = ReplicatedStorage:FindFirstChild("Remotes")
-                    local megEv = remotes and remotes:FindFirstChild("MegEvent") or MegEvent
-                    local bloopEv = remotes and remotes:FindFirstChild("BloopEvent") or BloopEvent
-                    local bloodmawEv = remotes and remotes:FindFirstChild("BloodmawEvent")
-                    local mothershipEv = remotes and remotes:FindFirstChild("MothershipEvent")
-
-                    if workspace:GetAttribute("MegActive") == true and megEv then
-                        megEv:FireServer("fire", aimPos)
-                    elseif workspace:GetAttribute("BloopActive") == true and bloopEv then
-                        bloopEv:FireServer("fire", aimPos)
-                    elseif workspace:GetAttribute("BloodmawActive") == true and bloodmawEv then
-                        bloodmawEv:FireServer("fire", aimPos)
-                    elseif isMothershipActive() and mothershipEv then
-                        mothershipEv:FireServer("fire", aimPos)
-                    end
-                end)
-
-                local cooldown = 2
-                if isMothershipActive()
-                    and workspace:GetAttribute("MegActive") ~= true
-                    and workspace:GetAttribute("BloopActive") ~= true
-                    and workspace:GetAttribute("BloodmawActive") ~= true then
-                    cooldown = math.max(2, tonumber(FishingShared.Mothership.Cooldown) or 2)
-                end
-                task.wait(cooldown)
+                engagedBoss = boss
+                local aim = getBossAimPosition(boss)
+                if aim then pcall(function() boss.Remote:FireServer("fire", aim) end) end
+                task.wait(math.max(0.1, tonumber(boss.Config.Cooldown) or 2))
             end
         else
-            if inTurret then
-                pcall(function()
-                    local remotes = ReplicatedStorage:FindFirstChild("Remotes")
-                    local megEv = remotes and remotes:FindFirstChild("MegEvent") or MegEvent
-                    local bloopEv = remotes and remotes:FindFirstChild("BloopEvent") or BloopEvent
-                    local bloodmawEv = remotes and remotes:FindFirstChild("BloodmawEvent")
-                    local mothershipEv = remotes and remotes:FindFirstChild("MothershipEvent")
-                    if megEv then megEv:FireServer("leave") end
-                    if bloopEv then bloopEv:FireServer("leave") end
-                    if bloodmawEv then bloodmawEv:FireServer("leave") end
-                    if mothershipEv then mothershipEv:FireServer("leave") end
-                end)
+            if engagedBoss and inTurret then
+                pcall(function() engagedBoss.Remote:FireServer("leave") end)
             end
-
-            if savedFishingCF and not inTurret then
-                local char = LocalPlayer.Character
-                local root = char and char:FindFirstChild("HumanoidRootPart")
-                if root then
-                    root.CFrame = savedFishingCF
+            if not inTurret then
+                engagedBoss = nil
+                if savedFishingCF then
+                    local character = LocalPlayer.Character
+                    local root = character and character:FindFirstChild("HumanoidRootPart")
+                    if root then root.CFrame = savedFishingCF end
+                    savedFishingCF = nil
                 end
-                savedFishingCF = nil
             end
             task.wait(0.5)
         end
     end
 end)
 
+
 AutomationTab:Toggle({
     Title = "Auto Boss (Turret & Fire)",
-    Desc = "Auto fights Megalodon/Bloop/Bloodmaw/Mothership (4+ rebirths), then returns to fishing",
+    Desc = "Discovers eligible turret bosses from game data, fights them, then returns to fishing",
     Value = Config.AutoShootBoss,
     Callback = function(state)
         autoShootBoss = state
