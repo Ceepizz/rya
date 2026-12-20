@@ -1760,6 +1760,20 @@ do
         local range = tonumber(boss.Config.Range)
         if not origin or not range or range <= 0 then return nil end
 
+        -- Prefer the game's calculated center whenever it is within gun range.
+        local start = tonumber(workspace:GetAttribute(boss.Stem .. "Start"))
+        if start and type(boss.Position) == "function" then
+            local ok, center = pcall(
+                boss.Position,
+                math.max(0, workspace:GetServerTimeNow() - start)
+            )
+            if ok and typeof(center) == "Vector3"
+                and (center - origin).Magnitude <= range then
+                return center
+            end
+        end
+        -- Otherwise continue with the verified nearest-surface targeting below.
+
         local body = boss.Body
         if not body or not body:IsDescendantOf(workspace) then
             local folder = workspace:FindFirstChild(boss.VisualName .. "Local")
@@ -1933,8 +1947,8 @@ do
     end)
 
     AutomationTab:Toggle({
-        Title = "Auto Boss (Nearest & In Range)",
-        Desc = "Enters only for reachable bosses, aims at the nearest body surface, exits when out of range",
+        Title = "Auto Boss (Center First & In Range)",
+        Desc = "Uses center while in range, verified nearest-surface aim otherwise, exits when unreachable",
         Value = Config.AutoShootBoss,
         Callback = function(state)
             autoShootBoss = state
@@ -2801,4 +2815,3 @@ end
 if autoMiniGame then
     startMiniGameAutomation()
 end
-
