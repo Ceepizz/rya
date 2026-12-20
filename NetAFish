@@ -149,6 +149,10 @@ end)
 local function startAdaptiveRewardPopups(playerGui)
     local running = true
     local watched = setmetatable({}, { __mode = "k" })
+    local roles = {
+        CLAIM=true, COLLECT=true, CLAIMREWARDS=true, COLLECTREWARDS=true,
+        AWESOME=true, OK=true, OKAY=true, CONTINUE=true, CLOSE=true, DISMISS=true
+    }
 
     local function isRewardScreen(ui)
         if not ui:IsA("ScreenGui") then return false end
@@ -158,66 +162,122 @@ local function startAdaptiveRewardPopups(playerGui)
             or name:match("lootui$") ~= nil
     end
 
-    local function findClaim(ui)
-        for _, object in ipairs(ui:GetDescendants()) do
-            if object:IsA("GuiButton") and object.Visible then
-                local name = object.Name:lower()
-                local text = object:IsA("TextButton") and object.Text:upper():gsub("[^%a]", "") or ""
-                if name:match("claim$") or name:match("endok$")
-                    or text == "CLAIM" or text == "COLLECT" or text == "AWESOME"
-                    or text == "OK" or text == "CONTINUE" then
-                    return object
-                end
+    local function isVisible(object, ui)
+        if not ui.Enabled then return false end
+        local ancestor = object
+        while ancestor and ancestor ~= ui do
+            if ancestor:IsA("GuiObject") and not ancestor.Visible then return false end
+            ancestor = ancestor.Parent
+        end
+        return ancestor == ui
+    end
+
+    local function isRoleText(text)
+        return roles[text:gsub("<[^>]*>", ""):upper():gsub("[^%a]", "")] == true
+    end
+
+    local function isClaim(button, ui)
+        local name = button.Name:lower()
+        if name:match("claim$") or name:match("endok$")
+            or name:match("collect$") or name:match("close$") then return true end
+        if button:IsA("TextButton") and isRoleText(button.Text) then return true end
+        -- UIKit buttons put their caption in a TextLabel inside their Face.
+        for _, label in ipairs(button:GetDescendants()) do
+            if label:IsA("TextLabel") and isVisible(label, ui) and isRoleText(label.Text) then
+                local owner = label:FindFirstAncestorWhichIsA("GuiButton")
+                if owner == button then return true end
             end
         end
+        return false
     end
 
     local function connectedSignal(button)
         if typeof(getconnections) == "function" then
             for _, signal in ipairs({button.MouseButton1Click, button.Activated}) do
                 local ok, connections = pcall(getconnections, signal)
-                if ok then
+                if ok and type(connections) == "table" then
                     for _, connection in ipairs(connections) do
                         if connection.Enabled ~= false and connection.Function then return signal end
                     end
                 end
             end
-            return nil -- The button can exist before its callback is connected.
+            return nil -- Wait until a callback is connected; try other candidates too.
         end
         return button.MouseButton1Click
     end
 
-    local function dismiss(ui, state)
-        if state.Busy or not running or not ui.Enabled then return end
-        if typeof(firesignal) ~= "function" then return end
-        state.Busy = true
-        state.Hidden = true
-        ui.Enabled = false
-        task.spawn(function()
-            local deadline = os.clock() + 8
-            local clicked = false
-            while running and ui.Parent == playerGui and os.clock() < deadline do
-                local button = findClaim(ui)
-                local signal = button and connectedSignal(button)
-                if signal then
-                    local ok = pcall(firesignal, signal)
-                    if ok then
-                        clicked = true
-                        -- Let the game's handler restore camera/input and send acknowledgements.
-                        task.wait(0.6)
-                        break
+    local function reset(state)
+        state.Since = nil
+        state.Warned = false
+        state.Processed = setmetatable({}, { __mode = "k" })
+    end
+
+    local function warnOnce(ui, state, reason)
+        if not running or state.Warned then return end
+        state.Warned = true
+        warn("[NetAFish] Reward popup needs manual dismissal: " .. ui.Name .. " (" .. reason .. ")")
+    end
+
+    local function step(ui, state)
+        if state.Busy then return end
+        if not ui.Enabled then reset(state) return end
+        for button in pairs(state.Processed) do
+            if not isVisible(button, ui) then state.Processed[button] = nil end
+        end
+        local hasContent, hasProcessed = false, false
+        local readyButton, readySignal
+        for _, object in ipairs(ui:GetDescendants()) do
+            if object:IsA("GuiObject") and isVisible(object, ui) then
+                hasContent = true
+                if object:IsA("GuiButton") and object.Active and isClaim(object, ui) then
+                    if state.Processed[object] then
+                        hasProcessed = true
+                    else
+                        local signal = connectedSignal(object)
+                        if signal then
+                            readyButton, readySignal = object, signal
+                            break
+                        end
                     end
                 end
-                task.wait(0.05)
             end
-            state.Hidden = false
-            if ui.Parent == playerGui then
-                -- Unknown or changed handlers must not leave an invisible modal behind.
-                ui.Enabled = true
-                if running then
-                    warn("[NetAFish] Reward popup needs manual dismissal: " .. ui.Name
-                        .. (clicked and " (claim handler kept it open)" or " (no ready claim button)"))
+        end
+        -- Some games leave an empty ScreenGui enabled between reward cards.
+        if not hasContent then reset(state) return end
+        state.Since = state.Since or os.clock()
+        if not readyButton then
+            if not hasProcessed and os.clock() - state.Since >= 8 then
+                warnOnce(ui, state, "no ready claim button")
+            end
+            return
+        end
+        if typeof(firesignal) ~= "function" then
+            warnOnce(ui, state, "this executor cannot activate the claim button")
+            return
+        end
+
+        state.Busy = true
+        state.Processed[readyButton] = true
+        task.spawn(function()
+            if not running or ui.Parent ~= playerGui or not isVisible(readyButton, ui) then
+                state.Processed[readyButton] = nil
+                state.Busy = false
+                return
+            end
+            -- Keep the real UI visible and let its handler close it, restore
+            -- controls/camera and acknowledge the reward normally.
+            local ok = pcall(firesignal, readySignal)
+            if ok then
+                local deadline = os.clock() + 1.5
+                while running and ui.Parent == playerGui and isVisible(readyButton, ui)
+                    and os.clock() < deadline do
+                    task.wait(0.05)
                 end
+                if running and ui.Parent == playerGui and isVisible(readyButton, ui) then
+                    warnOnce(ui, state, "claim handler kept it open")
+                end
+            else
+                warnOnce(ui, state, "claim button activation failed")
             end
             state.Busy = false
         end)
@@ -225,23 +285,31 @@ local function startAdaptiveRewardPopups(playerGui)
 
     local function watch(ui)
         if not isRewardScreen(ui) or watched[ui] then return end
-        local state = {}
+        local state = { Busy = false }
+        reset(state)
         watched[ui] = state
-        state.Connection = ui:GetPropertyChangedSignal("Enabled"):Connect(function()
-            if ui.Enabled and not state.Busy then task.defer(dismiss, ui, state) end
-        end)
-        task.defer(dismiss, ui, state)
     end
-
     local added = playerGui.ChildAdded:Connect(watch)
     for _, ui in ipairs(playerGui:GetChildren()) do watch(ui) end
+    task.spawn(function()
+        while running do
+            for ui, state in pairs(watched) do
+                if ui.Parent ~= playerGui then
+                    watched[ui] = nil
+                else
+                    step(ui, state)
+                end
+            end
+            -- Also notices cards created inside an already-enabled ScreenGui.
+            task.wait(0.1)
+        end
+    end)
     return function()
+        if not running then return end
         running = false
         added:Disconnect()
-        for ui, state in pairs(watched) do
-            state.Connection:Disconnect()
-            if state.Hidden and ui.Parent == playerGui then ui.Enabled = true end
-        end
+        table.clear(watched)
+        -- Never change Enabled during cleanup or reopen a dismissed card.
     end
 end
 
