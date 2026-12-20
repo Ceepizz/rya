@@ -1681,142 +1681,248 @@ AutomationTab:Toggle({
     end
 })
 
-local autoShootBoss = Config.AutoShootBoss
-local savedFishingCF = nil
-local lastEnterAttempt = 0
+do
+    local autoShootBoss = Config.AutoShootBoss
+    local savedFishingCF
+    local bossRegistry = {}
+    local lastBossScan = -math.huge
+    local engagedBoss
+    local phase = "idle"
+    local phaseStarted = 0
+    local lastEnterAttempt = -math.huge
+    local lastLeaveAttempt = -math.huge
+    local nextShotAt = setmetatable({}, { __mode = "k" })
 
--- Discover turret bosses through the shared Event/Active/Pos protocol.
-local bossRegistry = {}
-local lastBossScan = -math.huge
-local engagedBoss
+    local function findBossConfig(stem)
+        local exact = FishingShared[stem]
+        if type(exact) == "table" and type(exact.NeedRebirth) == "number" then
+            return exact, stem
+        end
+        local candidate, candidateName
+        for name, config in pairs(FishingShared) do
+            if type(name) == "string" and type(config) == "table"
+                and name:sub(1, #stem):lower() == stem:lower()
+                and type(config.NeedRebirth) == "number"
+                and type(config.Cooldown) == "number" then
+                if candidate then return nil end
+                candidate, candidateName = config, name
+            end
+        end
+        return candidate, candidateName
+    end
 
-local function findBossConfig(stem)
-    local exact = FishingShared[stem]
-    if type(exact) == "table" and type(exact.NeedRebirth) == "number" then return exact end
-    local candidate
-    for key, value in pairs(FishingShared) do
-        if type(key) == "string" and type(value) == "table"
-            and key:sub(1, #stem):lower() == stem:lower()
-            and type(value.NeedRebirth) == "number" and type(value.Cooldown) == "number" then
-            if candidate then return nil end -- Ambiguous aliases require explicit game metadata.
-            candidate = value
+    local function refreshBossRegistry(now)
+        if now - lastBossScan < 5 then return end
+        lastBossScan = now
+        local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+        if not remotes then return end
+        local found = {}
+        for _, remote in ipairs(remotes:GetChildren()) do
+            local stem = remote.Name:match("^(.+)Event$")
+            if remote:IsA("RemoteEvent") and stem then
+                local config, visualName = findBossConfig(stem)
+                local position = FishingShared[stem .. "Pos"]
+                if config and type(position) == "function"
+                    and type(workspace:GetAttribute(stem .. "Active")) == "boolean" then
+                    table.insert(found, {
+                        Stem = stem, Remote = remote, Config = config,
+                        Position = position, VisualName = visualName
+                    })
+                end
+            end
+        end
+        table.sort(found, function(a, b) return a.Stem < b.Stem end)
+        bossRegistry = found
+    end
+
+    local function bossEligible(boss)
+        if not boss or not boss.Remote.Parent
+            or workspace:GetAttribute(boss.Stem .. "Active") ~= true then
+            return false
+        end
+        local tutorial = tonumber(LocalPlayer:GetAttribute("TutStep"))
+        local rebirths = tonumber(LocalPlayer:GetAttribute("Rebirths")) or 0
+        return tutorial ~= nil and tutorial >= 10
+            and rebirths >= boss.Config.NeedRebirth
+    end
+
+    local function getTurretOrigin()
+        local base = getMyBase()
+        local gun = base and base:FindFirstChild("SpearGun")
+        if not gun then return nil end
+        local pivot = gun:GetAttribute("GunPivot")
+        if typeof(pivot) == "CFrame" then return pivot.Position end
+        if gun:IsA("Model") then return gun:GetPivot().Position end
+        if gun:IsA("BasePart") then return gun.Position end
+    end
+
+    local function getBossAimPosition(boss, origin)
+        local start = tonumber(workspace:GetAttribute(boss.Stem .. "Start"))
+            or workspace:GetServerTimeNow()
+        local ok, center = pcall(boss.Position, workspace:GetServerTimeNow() - start)
+        if not ok or typeof(center) ~= "Vector3" then return nil end
+
+        local body = boss.Body
+        if not body or not body:IsDescendantOf(workspace) then
+            local folder = workspace:FindFirstChild(boss.VisualName .. "Local")
+            body = folder and folder:FindFirstChild(boss.VisualName)
+            boss.Body = body
+        end
+
+        local nearest, nearestDistance = nil, math.huge
+        local function consider(part)
+            if not part:IsA("BasePart") then return end
+            local success, point = pcall(function()
+                return part:GetClosestPointOnSurface(origin)
+            end)
+            if success and typeof(point) == "Vector3" then
+                local distance = (point - origin).Magnitude
+                if distance < nearestDistance then
+                    nearest, nearestDistance = point, distance
+                end
+            end
+        end
+        if body then
+            if body:IsA("BasePart") then
+                consider(body)
+            elseif body:IsA("Model") then
+                for _, part in ipairs(body:GetDescendants()) do consider(part) end
+            end
+        end
+        -- A missing visual must not make range uncheckable outside turret mode.
+        return nearest or center
+    end
+
+    local function chooseBoss(now)
+        refreshBossRegistry(now)
+        local origin = getTurretOrigin()
+        if not origin then return nil end
+        local nearest, nearestAim, nearestDistance = nil, nil, math.huge
+        for _, boss in ipairs(bossRegistry) do
+            if bossEligible(boss) then
+                local range = tonumber(boss.Config.Range)
+                local aim = getBossAimPosition(boss, origin)
+                if aim and range and range > 0 then
+                    local distance = (aim - origin).Magnitude
+                    if distance <= range and distance < nearestDistance then
+                        nearest, nearestAim, nearestDistance = boss, aim, distance
+                    end
+                end
+            end
+        end
+        return nearest, nearestAim
+    end
+
+    local function restoreFishingPosition()
+        if not savedFishingCF then return end
+        local character = LocalPlayer.Character
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        if root then root.CFrame = savedFishingCF end
+        savedFishingCF = nil
+    end
+
+    local function sendEnter(boss, now)
+        if not savedFishingCF then
+            local character = LocalPlayer.Character
+            local root = character and character:FindFirstChild("HumanoidRootPart")
+            if root then savedFishingCF = root.CFrame end
+        end
+        engagedBoss = boss
+        phase = "entering"
+        phaseStarted = now
+        lastEnterAttempt = now
+        pcall(function() boss.Remote:FireServer("enter") end)
+    end
+
+    local function sendLeave(now)
+        if not engagedBoss then return end
+        if phase ~= "leaving" then
+            phase = "leaving"
+            phaseStarted = now
+            lastLeaveAttempt = -math.huge
+        end
+        if now - lastLeaveAttempt >= 1 then
+            lastLeaveAttempt = now
+            pcall(function() engagedBoss.Remote:FireServer("leave") end)
         end
     end
-    return candidate
-end
 
-local function refreshBossRegistry()
-    if os.clock() - lastBossScan < 5 then return end
-    lastBossScan = os.clock()
-    local found = {}
-    local remotes = ReplicatedStorage:FindFirstChild("Remotes")
-    if not remotes then return end
-    for _, remote in ipairs(remotes:GetChildren()) do
-        local stem = remote.Name:match("^(.+)Event$")
-        local position = stem and FishingShared[stem .. "Pos"]
-        local config = stem and findBossConfig(stem)
-        if remote:IsA("RemoteEvent") and stem and config and type(position) == "function"
-            and type(workspace:GetAttribute(stem .. "Active")) == "boolean" then
-            table.insert(found, { Stem = stem, Remote = remote, Config = config, Position = position })
-        end
-    end
-    table.sort(found, function(a, b) return a.Stem < b.Stem end)
-    bossRegistry = found
-end
-
-local function bossEligible(boss)
-    if not boss or not boss.Remote.Parent or workspace:GetAttribute(boss.Stem .. "Active") ~= true then
-        return false
-    end
-    local tutorial = tonumber(LocalPlayer:GetAttribute("TutStep"))
-    local rebirths = tonumber(LocalPlayer:GetAttribute("Rebirths")) or 0
-    return tutorial ~= nil and tutorial >= 10 and rebirths >= boss.Config.NeedRebirth
-end
-
-local function getActiveBoss()
-    refreshBossRegistry()
-    if bossEligible(engagedBoss) then return engagedBoss end
-    for _, boss in ipairs(bossRegistry) do
-        if bossEligible(boss) then return boss end
-    end
-end
-
-local function isAnyBossActive()
-    return getActiveBoss() ~= nil
-end
-
-local function enterTurretMode()
-    local boss = getActiveBoss()
-    if not boss then return end
-    local character = LocalPlayer.Character
-    local root = character and character:FindFirstChild("HumanoidRootPart")
-    if root and not savedFishingCF and LocalPlayer:GetAttribute("TurretMode") ~= true then
-        savedFishingCF = root.CFrame
-    end
-    engagedBoss = boss
-    pcall(function() boss.Remote:FireServer("enter") end)
-end
-
-local function getBossAimPosition(boss)
-    if not boss then return nil end
-    local start = tonumber(workspace:GetAttribute(boss.Stem .. "Start"))
-        or workspace:GetServerTimeNow()
-    local ok, position = pcall(boss.Position, workspace:GetServerTimeNow() - start)
-    if ok and typeof(position) == "Vector3" then return position end
-end
-
-task.spawn(function()
-    while true do
-        local boss = getActiveBoss()
+    local function stepBossController(now)
+        local desired, aim
+        if autoShootBoss then desired, aim = chooseBoss(now) end
         local inTurret = LocalPlayer:GetAttribute("TurretMode") == true
-        if autoShootBoss and boss then
-            if engagedBoss and engagedBoss.Remote ~= boss.Remote and inTurret then
-                pcall(function() engagedBoss.Remote:FireServer("leave") end)
-                task.wait(0.3)
-            elseif not inTurret then
-                if os.clock() - lastEnterAttempt >= 1.5 then
-                    lastEnterAttempt = os.clock()
-                    enterTurretMode()
-                end
-                task.wait(0.2)
-            else
-                engagedBoss = boss
-                local aim = getBossAimPosition(boss)
-                if aim then pcall(function() boss.Remote:FireServer("fire", aim) end) end
-                task.wait(math.max(0.1, tonumber(boss.Config.Cooldown) or 2))
-            end
-        else
-            if engagedBoss and inTurret then
-                pcall(function() engagedBoss.Remote:FireServer("leave") end)
-            end
-            if not inTurret then
+
+        if phase == "leaving" then
+            if not inTurret and now - phaseStarted >= 0.3 then
                 engagedBoss = nil
-                if savedFishingCF then
-                    local character = LocalPlayer.Character
-                    local root = character and character:FindFirstChild("HumanoidRootPart")
-                    if root then root.CFrame = savedFishingCF end
-                    savedFishingCF = nil
-                end
+                phase = "idle"
+                if not desired then restoreFishingPosition() end
+            else
+                sendLeave(now)
             end
-            task.wait(0.5)
+            return
+        end
+
+        if engagedBoss then
+            if not desired or desired.Remote ~= engagedBoss.Remote then
+                -- Also cancels entry requests still waiting for server confirmation.
+                sendLeave(now)
+                return
+            end
+            if phase == "entering" then
+                if inTurret then
+                    phase = "engaged"
+                else
+                    if now - lastEnterAttempt >= 1.5 then sendEnter(desired, now) end
+                    return
+                end
+            elseif not inTurret then
+                engagedBoss = nil
+                phase = "idle"
+            end
+        end
+
+        if phase == "idle" then
+            -- Only manage a turret this controller entered itself.
+            if inTurret then return end
+            if desired then sendEnter(desired, now) else restoreFishingPosition() end
+            return
+        end
+
+        if phase == "engaged" and desired and aim and inTurret
+            and now >= (nextShotAt[desired.Remote] or -math.huge) then
+            nextShotAt[desired.Remote] = now + math.max(
+                0.1, tonumber(desired.Config.Cooldown) or 2
+            )
+            pcall(function() desired.Remote:FireServer("fire", aim) end)
         end
     end
-end)
 
-
-AutomationTab:Toggle({
-    Title = "Auto Boss (Turret & Fire)",
-    Desc = "Discovers eligible turret bosses from game data, fights them, then returns to fishing",
-    Value = Config.AutoShootBoss,
-    Callback = function(state)
-        autoShootBoss = state
-        Config.AutoShootBoss = state
-        saveConfig()
-        if state and isAnyBossActive() then
-            task.spawn(enterTurretMode)
+    task.spawn(function()
+        local lastWarning = -math.huge
+        while true do
+            local now = os.clock()
+            local ok, problem = pcall(stepBossController, now)
+            if not ok and now - lastWarning >= 10 then
+                lastWarning = now
+                warn("[NetAFish] Boss controller: " .. tostring(problem))
+            end
+            -- Range changes are independent of the weapon's reload timer.
+            task.wait(0.1)
         end
-    end
-})
+    end)
+
+    AutomationTab:Toggle({
+        Title = "Auto Boss (Nearest & In Range)",
+        Desc = "Enters only for reachable bosses, aims at the nearest body surface, exits when out of range",
+        Value = Config.AutoShootBoss,
+        Callback = function(state)
+            autoShootBoss = state
+            Config.AutoShootBoss = state
+            saveConfig()
+        end
+    })
+end
 
 local autoMiniGame = Config.AutoMiniGame
 local miniGameConnection = nil
