@@ -26,7 +26,8 @@ local Config = {
     AutoBuyBlackMarket = false,
     AutoSpin = false,
     AutoShootBoss = false,
-    AutoMiniGame = false
+    AutoMiniGame = false,
+    AutoCloseAtGold = false
 }
 
 local function loadConfig()
@@ -1959,6 +1960,8 @@ do
 end
 
 local autoMiniGame = Config.AutoMiniGame
+local autoCloseAtGold = Config.AutoCloseAtGold
+local goldCloseInProgress = false
 local miniGameConnection = nil
 local lastReelPress = 0
 local lastInviteAction = 0
@@ -2124,6 +2127,116 @@ local function miniGameUpvalues(fn)
     if typeof(getupvalues) ~= "function" then return {} end
     local ok, values = pcall(getupvalues, fn)
     return ok and type(values) == "table" and values or {}
+end
+
+local tryCloseMiniGameAtGold
+do
+    local goldRules
+    local closeRequested = setmetatable({}, { __mode = "k" })
+
+    local function cleanText(text)
+        return tostring(text):gsub("<[^>]*>", ""):gsub("%s+", " ")
+            :match("^%s*(.-)%s*$"):upper()
+    end
+
+    local function getGoldRules()
+        if goldRules then return goldRules end
+        local module = ReplicatedStorage:FindFirstChild("MiniGames")
+        if not module then return nil end
+        local ok, rules = pcall(require, module)
+        if ok and type(rules) == "table" and type(rules.need) == "function" then
+            goldRules = rules
+        end
+        return goldRules
+    end
+
+    tryCloseMiniGameAtGold = function(miniGameGui)
+        goldCloseInProgress = false
+        if not autoCloseAtGold then return false end
+        local rules = getGoldRules()
+        if not rules then return false end
+
+        for _, window in ipairs(miniGameGui:GetChildren()) do
+            local body = window.Name == "Window" and window:FindFirstChild("Body")
+            local area = body and body:FindFirstChild("Area")
+            local header = window:FindFirstChild("Header")
+            if area and header and isMiniGameVisible(area, miniGameGui) then
+                local gameInfo, difficulty
+                for _, label in ipairs(header:GetDescendants()) do
+                    if label:IsA("TextLabel") and isMiniGameVisible(label, miniGameGui) then
+                        local text = cleanText(label.Text)
+                        for _, gameInfoCandidate in ipairs(rules.Games or {}) do
+                            if text == cleanText(gameInfoCandidate.Name) then
+                                gameInfo = gameInfoCandidate
+                            end
+                        end
+                        for _, diff in ipairs(rules.Diffs or {}) do
+                            local name = cleanText(diff.Name)
+                            local following = text:sub(#name + 1, #name + 1)
+                            if text:sub(1, #name) == name
+                                and (following == "" or following:match("%s")) then
+                                difficulty = diff.Id
+                            end
+                        end
+                    end
+                end
+                if gameInfo and difficulty then
+                    local score
+                    for _, panel in ipairs(body:GetChildren()) do
+                        if panel:IsA("GuiObject") and panel ~= area
+                            and panel.Name ~= "Result" and isMiniGameVisible(panel, miniGameGui) then
+                            local isScorePanel, value = false, nil
+                            for _, label in ipairs(panel:GetDescendants()) do
+                                if label:IsA("TextLabel") and isMiniGameVisible(label, miniGameGui) then
+                                    local text = cleanText(label.Text)
+                                    if text == "SCORE" or text == "CHAIN" then isScorePanel = true end
+                                    local number = tonumber((text:gsub(",", ""):gsub("%s", "")))
+                                    if number and not value then value = number end
+                                end
+                            end
+                            if isScorePanel and value then score = value break end
+                        end
+                    end
+                    local ok, goal = pcall(rules.need, gameInfo, 3, difficulty)
+                    if ok and type(goal) == "number" and score and score >= goal then
+                        local token
+                        for _, object in ipairs(area:GetDescendants()) do
+                            if object:IsA("GuiButton") and isMiniGameVisible(object, miniGameGui) then
+                                token = object
+                                break
+                            end
+                        end
+                        local close = header:FindFirstChild("Button")
+                            or header:FindFirstChild("Close", true)
+                        if token and close and close:IsA("GuiButton") and close.Active
+                            and isMiniGameVisible(close, miniGameGui) then
+                            if closeRequested[token] then
+                                goldCloseInProgress = true
+                                return true
+                            end
+                            if typeof(getconnections) == "function" then
+                                local inspected, connections = pcall(getconnections, close.MouseButton1Click)
+                                if inspected and type(connections) == "table" then
+                                    local ready = false
+                                    for _, connection in ipairs(connections) do
+                                        if connection.Enabled ~= false and connection.Function then ready = true break end
+                                    end
+                                    if not ready then return false end
+                                end
+                            end
+                            -- Let the game's X handler submit this round's real score/log.
+                            if fireMiniGameButton(close) then
+                                closeRequested[token] = true
+                                goldCloseInProgress = true
+                                return true
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return false
+    end
 end
 
 -- Keep the official Play handler: it consumes the reply and starts runGame.
@@ -2355,15 +2468,19 @@ end
 
 
 local function stepMiniGame(frameDelta)
-    if not autoMiniGame then return end
+    if not (autoMiniGame or autoCloseAtGold) then return end
 
     local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
     local miniGameGui = playerGui and playerGui:FindFirstChild("MiniGameUI")
     if not miniGameGui or not miniGameGui.Enabled then
         lastLuresChain = 0
         luresRunning = false
+        goldCloseInProgress = false
         return
     end
+
+    if tryCloseMiniGameAtGold(miniGameGui) then return end
+    if not autoMiniGame then return end
 
     -- 1. Auto-collect results / rewards
     local collectBtn = miniGameGui:FindFirstChild("Collect", true)
@@ -2513,7 +2630,8 @@ local function stepMiniGame(frameDelta)
                     task.wait(0.05)
 
                     for step = 1, #sequence do
-                        if not miniGameGui or not miniGameGui.Enabled or not autoMiniGame then break end
+                        if not miniGameGui or not miniGameGui.Enabled or not autoMiniGame
+                            or goldCloseInProgress then break end
                         local lureIdx = sequence[step]
                         local targetBtn = baitButtons[lureIdx]
                         if targetBtn and targetBtn.Visible then
@@ -2553,7 +2671,7 @@ local function startMiniGameAutomation()
         miniGameConnection:Disconnect()
         miniGameConnection = nil
     end
-    if autoMiniGame then
+    if autoMiniGame or autoCloseAtGold then
         miniGameConnection = RunService.Heartbeat:Connect(stepMiniGame)
     end
 end
@@ -2565,6 +2683,19 @@ AutomationTab:Toggle({
     Callback = function(state)
         autoMiniGame = state
         Config.AutoMiniGame = state
+        saveConfig()
+        startMiniGameAutomation()
+    end
+})
+
+AutomationTab:Toggle({
+    Title = "Auto Close at Gold",
+    Desc = "Closes the current minigame at its Gold threshold. Works with manual play or Auto Play.",
+    Value = Config.AutoCloseAtGold,
+    Callback = function(state)
+        autoCloseAtGold = state
+        Config.AutoCloseAtGold = state
+        goldCloseInProgress = false
         saveConfig()
         startMiniGameAutomation()
     end
@@ -2812,6 +2943,7 @@ end
 if autoSpin then
     task.spawn(checkAndSpin)
 end
-if autoMiniGame then
+if autoMiniGame or autoCloseAtGold then
     startMiniGameAutomation()
 end
+
