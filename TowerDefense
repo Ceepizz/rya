@@ -47,12 +47,18 @@ end
 
 local function GetCurrentMode()
     local state = ReplicatedStorage:FindFirstChild("State")
-    if not state then return nil end
-    local difficulty = state:FindFirstChild("Difficulty")
-    local mode = state:FindFirstChild("Mode")
-    if not difficulty or difficulty.Value == "" then return nil end
-    local current = difficulty.Value
+    local rep = GetRep()
+    local difficulty = state and state:FindFirstChild("Difficulty")
+    local mode = state and state:FindFirstChild("Mode")
+    local current = difficulty and difficulty.Value
+    if not current or current == "" then
+        current = rep and rep:GetAttribute("Difficulty")
+    end
+    if not current or current == "" then return nil end
     local gameMode = mode and mode.Value
+    if not gameMode or gameMode == "" or gameMode == "Unknown" then
+        gameMode = rep and rep:GetAttribute("GameMode")
+    end
     if gameMode == "Hardcore" then
         current = current == "Hard" and "Voidcore" or "Hardcore"
     elseif gameMode == "DuckEvent" then
@@ -61,6 +67,15 @@ local function GetCurrentMode()
         elseif current == "Hard" then
             current = "DuckyHard"
         end
+    elseif gameMode and gameMode ~= "" and gameMode ~= "Unknown"
+        and gameMode ~= "Survival" and gameMode ~= "Special"
+        and gameMode ~= "Trial" and gameMode ~= "Trials" and current ~= "Trial" then
+        local night = state and state:FindFirstChild("Night")
+        local number = tonumber(night and night.Value)
+            or tonumber(state and state:GetAttribute("Night"))
+            or tonumber(rep and rep:GetAttribute("Night"))
+        if number and (number < 1 or number % 1 ~= 0) then number = nil end
+        return gameMode, current, number
     end
     return current
 end
@@ -69,19 +84,38 @@ local function Normalize(value)
     return tostring(value or ""):lower():gsub("[%s_%-]", "")
 end
 
-local function BuildMatchmakingPayload(difficulty)
-    local folder = ReplicatedStorage.Client.Interfaces.Lobby.Components.NewMatchmaking
-    local model = require(folder.MatchmakingModel)
+local function BuildMatchmakingPayload(difficulty, eventDifficulty, night)
+    local folder = ReplicatedStorage:FindFirstChild("Client")
+        and ReplicatedStorage.Client:FindFirstChild("Interfaces")
+        and ReplicatedStorage.Client.Interfaces:FindFirstChild("Lobby")
+        and ReplicatedStorage.Client.Interfaces.Lobby:FindFirstChild("Components")
+        and ReplicatedStorage.Client.Interfaces.Lobby.Components:FindFirstChild("NewMatchmaking")
+    local modelModule = folder and folder:FindFirstChild("MatchmakingModel")
+    if not modelModule then
+        -- The lobby model may be absent while a game is loading.
+        if eventDifficulty then
+            return { mode = difficulty:lower(), difficulty = eventDifficulty, night = night, count = 1 }
+        end
+        return nil
+    end
+    local model = require(modelModule)
     local query = Normalize(difficulty)
 
-    if query == "trial" then
+    if not eventDifficulty and query == "trial" then
         return {mode = "Trials", count = 1}
     end
 
+    local match
     for _, group in pairs(model.MODE_GROUPS) do
         for _, entry in ipairs(group) do
             local queue = entry.queue or {}
-            if Normalize(entry.id) == query
+            if eventDifficulty then
+                if Normalize(queue.mode) == query and Normalize(queue.difficulty) == Normalize(eventDifficulty)
+                    and (night == nil or tonumber(queue.night) == night) then
+                    if match and match.night ~= queue.night then return nil end
+                    match = queue
+                end
+            elseif Normalize(entry.id) == query
                 or Normalize(entry.title) == query
                 or Normalize(entry.tag) == query
                 or Normalize(queue.difficulty) == query
@@ -95,15 +129,18 @@ local function BuildMatchmakingPayload(difficulty)
             end
         end
     end
+    if match then
+        return { mode = match.mode, difficulty = match.difficulty, night = match.night, count = 1 }
+    end
     return nil
 end
 
 local function Matchmake()
     if not IsInGame() then return false end
     local ok, result = pcall(function()
-        local current = GetCurrentMode()
+        local current, eventDifficulty, night = GetCurrentMode()
         if not current then return false end
-        local payload = BuildMatchmakingPayload(current)
+        local payload = BuildMatchmakingPayload(current, eventDifficulty, night)
         if not payload then return false end
         return ReplicatedStorage.RemoteFunction:InvokeServer(
             "Multiplayer", "v2:start", payload
