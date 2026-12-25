@@ -7,6 +7,7 @@ end
 local scripts = {
     [1176784616] = "https://raw.githubusercontent.com/Ceepizz/rya/refs/heads/main/TowerDefense",
     [10771053183] = "https://raw.githubusercontent.com/Ceepizz/rya/refs/heads/main/NetAFish",
+    [10774788635] = "https://api.jnkie.com/api/v1/luascripts/public/0fed42179f654644d9345f67cf015e8e455c8217.../download",
 }
 
 local url = scripts[game.GameId]
