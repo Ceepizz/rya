@@ -1,4 +1,3 @@
-local loader = [==[
 if not game:IsLoaded() then
     game.Loaded:Wait()
 end
@@ -20,24 +19,8 @@ end
 
 env.__MacroHubLoaderGame = game
 
-local QueueOnTeleport =
-    queue_on_teleport
-    or queueonteleport
-    or (syn and syn.queue_on_teleport)
-
-local template = %q
-
-if type(QueueOnTeleport) == "function" then
-    pcall(function()
-        QueueOnTeleport(string.format(template, template))
-    end)
-end
-
 pcall(function()
     local source = game:HttpGet(url)
     local run = assert(loadstring(source))
     run()
 end)
-]==]
-
-loadstring(string.format(loader, loader))()
