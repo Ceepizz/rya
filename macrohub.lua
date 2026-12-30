@@ -1793,6 +1793,9 @@ function Library:Window(config)
     local function badgeColor(plan, first)
         local primary = first and plan == "Premium"
         if first then
+            if tostring(plan):lower() == "booster" then
+                return selectedTheme == "Light" and Color3.fromRGB(108, 47, 172) or Color3.fromRGB(196, 145, 255)
+            end
             if primary then return selectedTheme == "Light" and Color3.fromRGB(154, 90, 0) or Color3.fromRGB(255, 196, 80) end
             return selectedTheme == "Light" and Color3.fromRGB(38, 95, 174) or Color3.fromRGB(123, 185, 255)
         end
@@ -1863,7 +1866,8 @@ function Library:Window(config)
     window = {Minimized = false, Theme = selectedTheme, ThemeChanged = themeSignal.Event, Instance = gui}
     function window:SetBadges(options)
         if type(options) ~= "table" then return end
-        badges.Plan = tostring(options.Plan or options.Tier or badges.Plan)
+        local plan = tostring(options.Plan or options.Tier or badges.Plan)
+        badges.Plan = plan:lower() == "booster" and "Booster" or plan
         badges.Expiry = tostring(options.Expiry or options.Duration or badges.Expiry)
         refreshBadges()
     end
