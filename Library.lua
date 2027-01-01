@@ -1,5 +1,5 @@
 -- Change this value on GitHub: 1 = macrohub.lua, 2 = macrohubv3.lua.
-local selectedVersion = 2
+local selectedVersion = 1
 
 local versions = {
     [1] = "https://raw.githubusercontent.com/Ceepizz/rya/refs/heads/main/macrohub.lua",
